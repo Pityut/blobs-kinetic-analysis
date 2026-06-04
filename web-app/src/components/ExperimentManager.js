@@ -158,13 +158,13 @@ function FieldNode({ field, genotypeId, replicateId, activeNodeId, onSelect, onF
       {/* Track sub-nodes */}
       {hasResults && tracks.map(track => (
         <div
-          key={track.trackId}
-          className={`em-node em-track ${activeNodeId === `${field.id}-t${track.trackId}` ? 'active' : ''}`}
+          key={track.track_id}
+          className={`em-node em-track ${activeNodeId === `${field.id}-t${track.track_id}` ? 'active' : ''}`}
           style={{ paddingLeft: 72 }}
-          onClick={() => onSelect({ type: 'track', genotypeId, replicateId, fieldId: field.id, trackId: track.trackId, label: `Track ${track.trackId}` })}
+          onClick={() => onSelect({ type: 'track', genotypeId, replicateId, fieldId: field.id, trackId: track.track_id, label: `Track ${track.track_id}` })}
         >
           <GitBranch size={11} style={{ color: 'var(--accent-blue)', flexShrink: 0 }} />
-          <span className="em-node-label">Track {track.trackId}</span>
+          <span className="em-node-label">Track {track.track_id}</span>
         </div>
       ))}
 
@@ -467,9 +467,26 @@ export default function ExperimentManager({ config, setConfig, onRun, processing
   // ── selection ───────────────────────────────────────────────────────────────
 
   const handleSelect = (node) => {
-    const nodeKey = node.trackId ? `${node.fieldId}-t${node.trackId}` : (node.fieldId || node.replicateId || node.genotypeId);
+    const enriched = { ...node };
+    const g = experiment.find(g => g.id === node.genotypeId);
+    if (g) {
+      enriched.genotypeLabel = g.label;
+      if (node.replicateId) {
+        const r = g.replicates.find(r => r.id === node.replicateId);
+        if (r) {
+          enriched.replicateLabel = r.label;
+          if (node.fieldId) {
+            const f = r.fields.find(f => f.id === node.fieldId);
+            if (f) enriched.fieldLabel = f.label;
+          }
+        }
+      }
+    }
+    const nodeKey = node.trackId != null
+      ? `${node.fieldId}-t${node.trackId}`
+      : (node.fieldId || node.replicateId || node.genotypeId);
     setActiveNodeId(nodeKey);
-    onSelectionChange?.(node);
+    onSelectionChange?.(enriched);
   };
 
   // ── search filter ───────────────────────────────────────────────────────────

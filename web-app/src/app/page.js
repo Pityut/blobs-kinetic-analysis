@@ -14,7 +14,7 @@ function Breadcrumb({ selection }) {
   if (selection.genotypeLabel) parts.push(selection.genotypeLabel);
   if (selection.replicateLabel) parts.push(selection.replicateLabel);
   if (selection.fieldLabel) parts.push(selection.fieldLabel);
-  if (selection.trackLabel) parts.push(selection.trackLabel);
+  if (selection.type === 'track' && selection.label) parts.push(selection.label);
   if (parts.length === 0) return null;
   return (
     <div className="breadcrumb">
@@ -87,10 +87,7 @@ export default function Home() {
   };
 
   const handleSelectionChange = (node) => {
-    setSelection({
-      genotypeLabel: node.genotypeId ? undefined : null, // resolved in ExperimentManager
-      ...node,
-    });
+    setSelection(node);
   };
 
   return (
@@ -120,12 +117,7 @@ export default function Home() {
         </div>
 
         {selection && (
-          <Breadcrumb selection={{
-            genotypeLabel: selection.label && selection.type === 'genotype' ? selection.label : undefined,
-            replicateLabel: selection.type === 'replicate' ? selection.label : undefined,
-            fieldLabel: selection.type === 'field' ? selection.label : undefined,
-            trackLabel: selection.type === 'track' ? selection.label : undefined,
-          }} />
+          <Breadcrumb selection={selection} />
         )}
 
         {error && (
@@ -135,7 +127,7 @@ export default function Home() {
         )}
 
         <ErrorBoundary>
-          <Dashboard results={results} />
+          <Dashboard results={results} selection={selection} />
         </ErrorBoundary>
       </div>
     </div>

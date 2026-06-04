@@ -1,538 +1,597 @@
-"use client";
-import React, { useRef, useCallback, useState } from 'react';
+﻿"use client";
+import React, { useRef, useMemo } from 'react';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell,
-  LineChart, Line,
-  AreaChart, Area, Legend,
-  ReferenceLine, ComposedChart,
+  LineChart, Line, Legend, ReferenceLine, ComposedChart, ErrorBar,
+  AreaChart, Area, ReferenceArea,
 } from 'recharts';
-import { Download, X } from 'lucide-react';
-import { useResults } from '@/hooks/useResults';
+import { Download } from 'lucide-react';
 import { exportChart } from '@/utils/exportChart';
 import Table from '@/components/Table';
 
-const TRACK_COLORS = [
-  '#60a5fa', '#34d399', '#f87171', '#fbbf24', '#a78bfa',
-  '#fb923c', '#38bdf8', '#4ade80', '#f472b6', '#facc15',
-  '#818cf8', '#2dd4bf', '#f97316', '#e879f9', '#84cc16',
-];
+// === Constants ===
 
-const TRACK_COLUMNS = [
-  { key: 'File', label: 'File', title: row => row.File, style: () => ({ maxWidth: '150px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }) },
-  { key: 'track_id', label: 'Track ID' },
-  { key: 'track_length_points', label: 'Length' },
-  { key: 'start_mean_r', label: 'Start mean_r', render: row => row.start_mean_r?.toFixed(4) ?? 'N/A' },
-  { key: 'end_mean_r', label: 'End mean_r', render: row => row.end_mean_r?.toFixed(4) ?? 'N/A' },
-  { key: 'mean_dI_dt', label: 'Mean dI/dt', render: row => row.mean_dI_dt?.toFixed(4) ?? 'N/A' },
-  { key: 'n_brightening_intervals', label: 'Bright' },
-  { key: 'n_dimming_intervals', label: 'Dim' },
-  { key: 'n_stable_intervals', label: 'Stable' },
-];
+const GEN_COLORS = ['#60a5fa', '#34d399', '#fbbf24', '#f87171', '#a78bfa', '#fb923c', '#2dd4bf', '#e879f9'];
 
-const QC_COLUMNS = [
-  { key: 'step', label: 'Step' },
-  { key: 'metric', label: 'Metric' },
-  { key: 'value', label: 'Value' },
-];
+const TOOLTIP_STYLE = {
+  contentStyle: { background: 'var(--tooltip-bg)', border: '1px solid var(--tooltip-border)', borderRadius: '8px', color: 'var(--text-primary)', fontSize: '12px' },
+  itemStyle: { color: 'var(--text-primary)' },
+  labelStyle: { color: 'var(--text-secondary)' },
+};
+const TICK = { fill: 'var(--text-secondary)', fontSize: 11 };
+const GRID_PROPS = { strokeDasharray: '3 3', stroke: 'var(--grid-stroke)', vertical: false };
+const MARGIN = { top: 10, right: 20, bottom: 24, left: 10 };
 
-const POINT_DETAIL_COLUMNS = [
-  { key: 'frame_index_kept', label: 'Frame Index' },
-  { key: 'blob_id_in_frame', label: 'Blob ID in Frame' },
-  { key: 'x', label: 'X (px)', render: row => row.x?.toFixed(1) ?? 'N/A' },
-  { key: 'y', label: 'Y (px)', render: row => row.y?.toFixed(1) ?? 'N/A' },
-  { key: 'time_sec', label: 'Time Section (hr)', render: row => row.time_sec?.toFixed(2) ?? 'N/A' },
-];
+// === Math ===
 
-export default function Dashboard({ results }) {
-  const {
-    totalTracks, totalBrightening, totalDimming, totalStable,
-    trackChartData, trackTableData,
-    aggregatedPointSummary, aggregatedIntervalSummary,
-    aggregatedDirectionSummary, aggregatedQC,
-    individualIntensityData, individualGradientData,
-  } = useResults(results);
+function avg(arr) { return arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null; }
+function stddev(arr) {
+  if (arr.length < 2) return 0;
+  const m = avg(arr);
+  return Math.sqrt(arr.reduce((a, b) => a + (b - m) ** 2, 0) / (arr.length - 1));
+}
+function semVal(arr) { return arr.length > 1 ? stddev(arr) / Math.sqrt(arr.length) : 0; }
 
-  const directionRef = useRef(null);
-  const meanDIdtRef = useRef(null);
-  const barRef = useRef(null);
-  const trackLineRef = useRef(null);
+function welchT(a, b) {
+  if (a.length < 2 || b.length < 2) return null;
+  const mA = avg(a), mB = avg(b);
+  const vA = a.reduce((s, v) => s + (v - mA) ** 2, 0) / (a.length - 1);
+  const vB = b.reduce((s, v) => s + (v - mB) ** 2, 0) / (b.length - 1);
+  const seA = vA / a.length, seB = vB / b.length;
+  const t = (mA - mB) / Math.sqrt(seA + seB);
+  const df = (seA + seB) ** 2 / (seA ** 2 / (a.length - 1) + seB ** 2 / (b.length - 1));
+  const p = 2 * (1 - normCDF(Math.abs(t)));
+  return { t: t.toFixed(3), df: df.toFixed(1), p };
+}
+function normCDF(x) {
+  const a1=0.254829592,a2=-0.284496736,a3=1.421413741,a4=-1.453152027,a5=1.061405429,p=0.3275911;
+  const sign = x < 0 ? -1 : 1; x = Math.abs(x);
+  const t = 1 / (1 + p * x);
+  return 0.5 * (1 + sign * (1 - (((((a5*t+a4)*t+a3)*t+a2)*t+a1)*t)*Math.exp(-x*x)));
+}
+function fmtP(p) { if (p==null) return 'N/A'; if (p<0.001) return '< 0.001'; return p.toFixed(3); }
+function fmt2(v) { return v != null ? Number(v).toFixed(2) : '—'; }
+function fmt4(v) { return v != null ? Number(v).toFixed(4) : '—'; }
 
-  const [selectedTrackKeys, setSelectedTrackKeys] = useState([]);
-  const [trackSearch, setTrackSearch] = useState('');
-  const [selectedDetailKey, setSelectedDetailKey] = useState(null);
-  const [detailSearch, setDetailSearch] = useState('');
+// === Data helpers ===
 
-  const handleExport = useCallback((ref, filename) => {
-    if (ref.current) exportChart(ref.current, filename);
-  }, []);
+function computeStats(results) {
+  const allTracks = results.flatMap(r => r.trackSummary || []);
+  const dIdts = allTracks.map(t => t.mean_dI_dt).filter(v => v != null);
+  const m = avg(dIdts);
+  const bright = allTracks.reduce((s,t)=>s+(t.n_brightening_intervals||0),0);
+  const dim = allTracks.reduce((s,t)=>s+(t.n_dimming_intervals||0),0);
+  const stable = allTracks.reduce((s,t)=>s+(t.n_stable_intervals||0),0);
+  const total = bright+dim+stable;
+  return { trackCount:allTracks.length, meanDIdt:m, sdDIdt:stddev(dIdts), semDIdt:semVal(dIdts),
+    bright, dim, stable, total, dIdts,
+    brightFrac:total?bright/total:0, dimFrac:total?dim/total:0, stableFrac:total?stable/total:0 };
+}
 
-  if (!results || results.length === 0) {
-    return (
-      <div style={{ textAlign: 'center', padding: '48px', color: 'var(--text-secondary)' }}>
-        No results to display. Run analysis first.
-      </div>
-    );
-  }
-
-  // Prepare individual intensity data per track for line chart
-  const intensityByTrack = {};
-  individualIntensityData.forEach(pt => {
-    const key = `${pt.file}-T${pt.track_id}`;
-    if (!intensityByTrack[key]) intensityByTrack[key] = [];
-    intensityByTrack[key].push({ time_hr: pt.time_hr, mean_r: pt.mean_r, condition: pt.condition });
-  });
-
-  // Prepare individual gradient data per track
-  const gradientByTrack = {};
-  individualGradientData.forEach(iv => {
-    const key = `${iv.file}-T${iv.track_id}`;
-    if (!gradientByTrack[key]) gradientByTrack[key] = [];
-    gradientByTrack[key].push({ time_mid_hr: iv.time_mid_hr, dI_dt: iv.dI_dt, condition: iv.condition });
-  });
-
-  // Compute mean dI/dt per timepoint directly from raw interval data
-  const meanDIdtByTime = (() => {
+function computeTimeSeries(results, groupKey) {
+  if (groupKey) {
+    const groups = {};
+    results.forEach(r => { const k=r[groupKey]; if(!groups[k]) groups[k]=[]; groups[k].push(r); });
+    const gKeys = Object.keys(groups);
     const byTime = {};
-    individualGradientData.forEach(iv => {
-      if (iv.time_mid_hr == null || iv.dI_dt == null) return;
-      const key = iv.time_mid_hr.toFixed(6);
-      if (!byTime[key]) byTime[key] = { time_mid_hr: iv.time_mid_hr, values: [] };
-      byTime[key].values.push(iv.dI_dt);
-    });
-    return Object.values(byTime)
-      .map(g => ({
-        time_mid_hr: Number(g.time_mid_hr.toFixed(4)),
-        mean_dI_dt: g.values.reduce((a, b) => a + b, 0) / g.values.length,
-        n: g.values.length,
-      }))
-      .sort((a, b) => a.time_mid_hr - b.time_mid_hr);
-  })();
-
-  // Track selector helpers
-  const allTrackKeys = Object.keys(gradientByTrack).sort();
-  const filteredTrackKeys = allTrackKeys.filter(k =>
-    k.toLowerCase().includes(trackSearch.toLowerCase())
-  );
-
-  const toggleTrack = (key) => {
-    setSelectedTrackKeys(prev =>
-      prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key]
-    );
-  };
-
-  // Build pivot data for selected tracks line chart
-  const trackLineData = (() => {
-    if (selectedTrackKeys.length === 0) return [];
-    const timeSet = new Set();
-    selectedTrackKeys.forEach(key => {
-      (gradientByTrack[key] || []).forEach(d => timeSet.add(d.time_mid_hr));
-    });
-    const times = [...timeSet].sort((a, b) => a - b);
-    return times.map(t => {
-      const row = { time_mid_hr: Number(t.toFixed(4)) };
-      selectedTrackKeys.forEach(key => {
-        const pt = (gradientByTrack[key] || []).find(d => d.time_mid_hr === t);
-        row[key] = pt ? pt.dI_dt : null;
+    gKeys.forEach(gk => {
+      groups[gk].forEach(r => {
+        (r.selectedIntervalDf||[]).forEach(iv => {
+          if (iv.time_mid_hr==null||iv.dI_dt==null) return;
+          const t=iv.time_mid_hr.toFixed(6);
+          if(!byTime[t]) byTime[t]={time_hr:iv.time_mid_hr};
+          if(!byTime[t][gk+'_v']) byTime[t][gk+'_v']=[];
+          byTime[t][gk+'_v'].push(iv.dI_dt);
+        });
       });
-      return row;
     });
-  })();
-
-  // Build point lookup by track key
-  const pointsByTrack = {};
-  individualIntensityData.forEach(pt => {
-    const key = `${pt.file}-T${pt.track_id}`;
-    if (!pointsByTrack[key]) pointsByTrack[key] = [];
-    pointsByTrack[key].push(pt);
+    return Object.values(byTime).map(row => {
+      const out={time_hr:row.time_hr};
+      gKeys.forEach(k=>{ const vals=row[k+'_v']||[]; out[k]=vals.length?avg(vals):null; });
+      return out;
+    }).sort((a,b)=>a.time_hr-b.time_hr);
+  }
+  const byTime = {};
+  results.forEach(r => {
+    (r.selectedIntervalDf||[]).forEach(iv => {
+      if (iv.time_mid_hr==null||iv.dI_dt==null) return;
+      const t=iv.time_mid_hr.toFixed(6);
+      if(!byTime[t]) byTime[t]={time_hr:iv.time_mid_hr,vals:[]};
+      byTime[t].vals.push(iv.dI_dt);
+    });
   });
+  return Object.values(byTime).map(g=>({time_hr:g.time_hr,mean_dI_dt:avg(g.vals)})).sort((a,b)=>a.time_hr-b.time_hr);
+}
 
-  const filteredDetailKeys = allTrackKeys.filter(k =>
-    k.toLowerCase().includes(detailSearch.toLowerCase())
+function computeDirectionByTime(intervalDf) {
+  const byTime = {};
+  (intervalDf||[]).forEach(iv => {
+    if (iv.time_mid_hr==null) return;
+    const k=iv.time_mid_hr.toFixed(6);
+    if(!byTime[k]) byTime[k]={time_hr:iv.time_mid_hr,bright:0,dim:0,stable:0,total:0};
+    byTime[k].total++;
+    if (iv.phase_class==='brightening') byTime[k].bright++;
+    else if (iv.phase_class==='dimming') byTime[k].dim++;
+    else if (iv.phase_class==='stable') byTime[k].stable++;
+  });
+  return Object.values(byTime).map(g=>({
+    time_hr:g.time_hr,
+    brightening:g.total?g.bright/g.total:0,
+    stable:g.total?g.stable/g.total:0,
+    dimming:g.total?g.dim/g.total:0,
+  })).sort((a,b)=>a.time_hr-b.time_hr);
+}
+
+// === Shared UI ===
+
+function KPICard({ title, value, subtitle, color }) {
+  return (
+    <div className="glass-panel kpi-card">
+      <div className="kpi-title">{title}</div>
+      <div className="kpi-value" style={color?{color}:{}}>{value}</div>
+      {subtitle && <div className="kpi-subtitle">{subtitle}</div>}
+    </div>
   );
+}
 
-  const detailRows = selectedDetailKey
-    ? (pointsByTrack[selectedDetailKey] || []).slice().sort((a, b) => a.frame_index_kept - b.frame_index_kept)
-    : [];
+function ChartPanel({ title, chartRef, onExport, children }) {
+  return (
+    <div className="glass-panel chart-container" ref={chartRef}>
+      <div className="chart-header">
+        <h3 className="chart-title">{title}</h3>
+        {onExport && <button className="btn-export" onClick={onExport}><Download size={14} /> PNG</button>}
+      </div>
+      {children}
+    </div>
+  );
+}
 
-  // Prepare stacked direction data for area chart
-  const directionChartData = aggregatedDirectionSummary.map(d => ({
-    time_hr: d.time_mid_hr,
-    brightening: d.fraction_brightening,
-    dimming: d.fraction_dimming,
-    stable: d.fraction_stable,
-  }));
+function SectionTitle({ children }) {
+  return <h2 className="results-section-title">{children}</h2>;
+}
+
+function NoData({ msg }) {
+  return <div style={{textAlign:'center',padding:'48px',color:'var(--text-secondary)'}}>{msg||'No data available.'}</div>;
+}
+
+// === Level 1 — Experiment Summary ===
+
+function ExperimentView({ results }) {
+  const genotypes = useMemo(()=>[...new Set(results.map(r=>r.condition))],[results]);
+  const statsPerGenotype = useMemo(()=>
+    genotypes.map((g,i)=>({genotype:g,color:GEN_COLORS[i%GEN_COLORS.length],...computeStats(results.filter(r=>r.condition===g))})),
+    [results,genotypes]);
+
+  const comparisonData = statsPerGenotype.map(s=>({genotype:s.genotype,mean:s.meanDIdt!=null?+s.meanDIdt.toFixed(5):0,errorVal:+s.semDIdt.toFixed(5),color:s.color}));
+  const directionData = statsPerGenotype.map(s=>({genotype:s.genotype,Brightening:+(s.brightFrac*100).toFixed(1),Stable:+(s.stableFrac*100).toFixed(1),Dimming:+(s.dimFrac*100).toFixed(1)}));
+  const timeSeriesData = useMemo(()=>computeTimeSeries(results,'condition'),[results]);
+  const pResult = useMemo(()=>{
+    if (genotypes.length<2) return null;
+    const [gA,gB]=genotypes;
+    const dA=statsPerGenotype.find(s=>s.genotype===gA)?.dIdts||[];
+    const dB=statsPerGenotype.find(s=>s.genotype===gB)?.dIdts||[];
+    return welchT(dA,dB);
+  },[statsPerGenotype,genotypes]);
+
+  const ref1=useRef(null),ref2=useRef(null),ref3=useRef(null);
 
   return (
-    <div>
-      {/* QC Stats */}
-      <div className="dashboard-grid">
-        <div className="glass-panel stat-card">
-          <div className="stat-title">Total Continuous Tracks</div>
-          <div className="stat-value">{totalTracks}</div>
-        </div>
-        <div className="glass-panel stat-card">
-          <div className="stat-title">Brightening Intervals</div>
-          <div className="stat-value" style={{ color: 'var(--accent-green)' }}>{totalBrightening}</div>
-        </div>
-        <div className="glass-panel stat-card">
-          <div className="stat-title">Dimming Intervals</div>
-          <div className="stat-value" style={{ color: 'var(--accent-red)' }}>{totalDimming}</div>
-        </div>
-        <div className="glass-panel stat-card">
-          <div className="stat-title">Stable Intervals</div>
-          <div className="stat-value">{totalStable}</div>
-        </div>
+    <div className="results-view">
+      <SectionTitle>Experiment Summary</SectionTitle>
+      <div className="kpi-grid">
+        {statsPerGenotype.map(s=>(
+          <React.Fragment key={s.genotype}>
+            <KPICard title={`${s.genotype} — Mean dI/dt`} value={fmt4(s.meanDIdt)} subtitle={`SD ${fmt4(s.sdDIdt)}`} color={s.color} />
+            <KPICard title={`${s.genotype} — Tracks`} value={s.trackCount} />
+            <KPICard title={`${s.genotype} — Brightening`} value={`${(s.brightFrac*100).toFixed(1)}%`} color="var(--accent-green)" />
+          </React.Fragment>
+        ))}
+        {pResult && <KPICard title="p-value (Welch's t-test)" value={fmtP(pResult.p)} subtitle={`t=${pResult.t}, df=${pResult.df}`} color={pResult.p<0.05?'var(--accent-green)':'var(--text-secondary)'} />}
       </div>
 
-      {/* Direction Summary: Stacked Area */}
-      {directionChartData.length > 0 && (
-        <div className="glass-panel chart-container" ref={directionRef}>
-          <div className="chart-header">
-            <h3 className="chart-title">Direction Summary (Fraction per Timepoint)</h3>
-            <button className="btn-export" onClick={() => handleExport(directionRef, 'direction_summary.png')}>
-              <Download size={14} /> PNG
-            </button>
-          </div>
-          <ResponsiveContainer width="100%" height={260}>
-            <AreaChart data={directionChartData}>
-              <CartesianGrid strokeDasharray="3 3" stroke="var(--grid-stroke)" />
-              <XAxis dataKey="time_hr" tick={{ fill: 'var(--text-secondary)' }} />
-              <YAxis tick={{ fill: 'var(--text-secondary)' }} domain={[0, 1]} />
-              <Tooltip contentStyle={{ background: 'var(--tooltip-bg)', border: '1px solid var(--tooltip-border)', borderRadius: '8px', color: 'var(--text-primary)', fontSize: '12px' }} itemStyle={{ color: 'var(--text-primary)' }} labelStyle={{ color: 'var(--text-secondary)' }} />
-              <Legend />
-              <Area type="stepAfter" dataKey="brightening" stackId="1" stroke="var(--accent-green)" fill="var(--accent-green)" fillOpacity={0.6} />
-              <Area type="stepAfter" dataKey="stable" stackId="1" stroke="var(--text-secondary)" fill="var(--text-secondary)" fillOpacity={0.3} />
-              <Area type="stepAfter" dataKey="dimming" stackId="1" stroke="var(--accent-red)" fill="var(--accent-red)" fillOpacity={0.6} />
-            </AreaChart>
-          </ResponsiveContainer>
-        </div>
-      )}
-
-      {/* Mean dI/dt per Time (aggregated across all tracks) */}
-      {meanDIdtByTime.length > 0 && (
-        <div className="glass-panel chart-container" ref={meanDIdtRef}>
-          <div className="chart-header">
-            <h3 className="chart-title">Mean dI/dt per Time ({meanDIdtByTime.length} timepoints)</h3>
-            <button className="btn-export" onClick={() => handleExport(meanDIdtRef, 'mean_dIdt_per_time.png')}>
-              <Download size={14} /> PNG
-            </button>
-          </div>
-          <ResponsiveContainer width="100%" height={260}>
-            <ComposedChart data={meanDIdtByTime} margin={{ top: 10, right: 20, bottom: 24, left: 10 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="var(--grid-stroke)" vertical={false} />
-              <XAxis
-                dataKey="time_mid_hr"
-                tick={{ fill: 'var(--text-secondary)', fontSize: 11 }}
-                label={{ value: 'Time (hr)', position: 'insideBottom', offset: -8, fill: 'var(--text-secondary)', fontSize: 11 }}
-              />
-              <YAxis
-                tick={{ fill: 'var(--text-secondary)', fontSize: 11 }}
-                label={{ value: 'Mean dI/dt', angle: -90, position: 'insideLeft', fill: 'var(--text-secondary)', fontSize: 11 }}
-              />
-              <Tooltip
-                contentStyle={{ background: 'var(--tooltip-bg)', border: '1px solid var(--tooltip-border)', borderRadius: '8px', color: 'var(--text-primary)', fontSize: '12px' }}
-                itemStyle={{ color: 'var(--text-primary)' }}
-                labelStyle={{ color: 'var(--text-secondary)' }}
-                labelFormatter={v => `t = ${v} hr`}
-                formatter={(val, name) => [
-                  val != null ? val.toFixed(4) : 'N/A',
-                  name === 'mean_dI_dt' ? 'Mean dI/dt' : name,
-                ]}
-              />
-              <ReferenceLine y={0} stroke="var(--text-secondary)" strokeDasharray="3 3" />
-              <Bar dataKey="mean_dI_dt" name="Mean dI/dt" radius={[4, 4, 0, 0]} barSize={20}>
-                {meanDIdtByTime.map((entry, i) => (
-                  <Cell
-                    key={`cell-${i}`}
-                    fill={entry.mean_dI_dt >= 0 ? 'var(--accent-green)' : 'var(--accent-red)'}
-                    fillOpacity={0.8}
-                  />
-                ))}
-              </Bar>
-              <Line
-                type="linear"
-                dataKey="mean_dI_dt"
-                name="Mean dI/dt"
-                stroke="var(--text-secondary)"
-                strokeWidth={2}
-                dot={false}
-                activeDot={{ r: 4 }}
-                legendType="none"
-                connectNulls={false}
-              />
-            </ComposedChart>
-          </ResponsiveContainer>
-        </div>
-      )}
-
-      {/* Mean dI/dt Bar Chart per Track */}
-      <div className="glass-panel chart-container" ref={barRef}>
-        <div className="chart-header">
-          <h3 className="chart-title">Mean dI/dt per Track ({trackChartData.length} tracks)</h3>
-          <button className="btn-export" onClick={() => handleExport(barRef, 'mean_dIdt_per_track.png')}>
-            <Download size={14} /> PNG
-          </button>
-        </div>
+      <ChartPanel title="Mean dI/dt per Genotype (mean ± SEM)" chartRef={ref1} onExport={()=>exportChart(ref1.current,'experiment_mean_dIdt.png')}>
         <ResponsiveContainer width="100%" height={260}>
-          <BarChart data={trackChartData} margin={{ top: 10, right: 20, bottom: 10, left: 10 }}>
-            <CartesianGrid strokeDasharray="3 3" stroke="var(--grid-stroke)" vertical={false} />
-            <XAxis dataKey="name" tick={{ fill: 'var(--text-secondary)', fontSize: 10 }} />
-            <YAxis tick={{ fill: 'var(--text-secondary)', fontSize: 11 }} />
-            <Tooltip contentStyle={{ background: 'var(--tooltip-bg)', border: '1px solid var(--tooltip-border)', borderRadius: '8px', color: 'var(--text-primary)', fontSize: '12px' }} itemStyle={{ color: 'var(--text-primary)' }} labelStyle={{ color: 'var(--text-secondary)' }} />
-            <ReferenceLine y={0} stroke="var(--text-secondary)" strokeDasharray="3 3" />
-            <Bar dataKey="dI_dt" radius={[4, 4, 0, 0]}>
-              {trackChartData.map((entry, index) => (
-                <Cell key={`cell-${index}`} fill={entry.dI_dt > 0 ? 'var(--accent-green)' : 'var(--accent-red)'} />
-              ))}
+          <BarChart data={comparisonData} margin={MARGIN}>
+            <CartesianGrid {...GRID_PROPS}/><XAxis dataKey="genotype" tick={TICK}/><YAxis tick={TICK}/>
+            <Tooltip {...TOOLTIP_STYLE}/><ReferenceLine y={0} stroke="var(--text-secondary)" strokeDasharray="3 3"/>
+            <Bar dataKey="mean" name="Mean dI/dt" radius={[4,4,0,0]}>
+              <ErrorBar dataKey="errorVal" width={6} strokeWidth={2} stroke="rgba(255,255,255,0.4)"/>
+              {comparisonData.map((e,i)=><Cell key={i} fill={e.color} fillOpacity={0.85}/>)}
             </Bar>
           </BarChart>
         </ResponsiveContainer>
+      </ChartPanel>
+
+      <ChartPanel title="Direction Fraction per Genotype" chartRef={ref2} onExport={()=>exportChart(ref2.current,'experiment_direction.png')}>
+        <ResponsiveContainer width="100%" height={260}>
+          <BarChart data={directionData} margin={MARGIN}>
+            <CartesianGrid {...GRID_PROPS}/><XAxis dataKey="genotype" tick={TICK}/><YAxis tick={TICK} unit="%" domain={[0,100]}/>
+            <Tooltip {...TOOLTIP_STYLE}/><Legend/>
+            <Bar dataKey="Brightening" stackId="a" fill="var(--accent-green)" fillOpacity={0.85}/>
+            <Bar dataKey="Stable" stackId="a" fill="var(--text-secondary)" fillOpacity={0.4}/>
+            <Bar dataKey="Dimming" stackId="a" fill="var(--accent-red)" fillOpacity={0.85} radius={[4,4,0,0]}/>
+          </BarChart>
+        </ResponsiveContainer>
+      </ChartPanel>
+
+      {timeSeriesData.length>0&&(
+        <ChartPanel title="Mean dI/dt over Time (all genotypes)" chartRef={ref3} onExport={()=>exportChart(ref3.current,'experiment_timeseries.png')}>
+          <ResponsiveContainer width="100%" height={260}>
+            <LineChart data={timeSeriesData} margin={MARGIN}>
+              <CartesianGrid {...GRID_PROPS}/>
+              <XAxis dataKey="time_hr" tick={TICK} label={{value:'Time (hr)',position:'insideBottom',offset:-8,fill:'var(--text-secondary)',fontSize:11}}/>
+              <YAxis tick={TICK} label={{value:'Mean dI/dt',angle:-90,position:'insideLeft',fill:'var(--text-secondary)',fontSize:11}}/>
+              <Tooltip {...TOOLTIP_STYLE}/><ReferenceLine y={0} stroke="var(--text-secondary)" strokeDasharray="3 3"/><Legend/>
+              {genotypes.map((g,i)=><Line key={g} type="linear" dataKey={g} stroke={GEN_COLORS[i%GEN_COLORS.length]} strokeWidth={2} dot={false} connectNulls={false}/>)}
+            </LineChart>
+          </ResponsiveContainer>
+        </ChartPanel>
+      )}
+    </div>
+  );
+}
+
+// === Level 2 — Genotype Summary ===
+
+function GenotypeView({ results, selection }) {
+  const genotypeLabel = selection.label;
+  const filtered = useMemo(()=>results.filter(r=>r.condition===genotypeLabel),[results,genotypeLabel]);
+  const stats = useMemo(()=>computeStats(filtered),[filtered]);
+  const replicates = useMemo(()=>[...new Set(filtered.map(r=>r.replicate))].sort(),[filtered]);
+  const repStats = useMemo(()=>replicates.map((rep,i)=>({replicate:rep,color:GEN_COLORS[i%GEN_COLORS.length],...computeStats(filtered.filter(r=>r.replicate===rep))})),[filtered,replicates]);
+  const repBarData = repStats.map(s=>({replicate:s.replicate,mean:s.meanDIdt!=null?+s.meanDIdt.toFixed(5):0}));
+  const timeSeriesData = useMemo(()=>computeTimeSeries(filtered),[filtered]);
+  const ref1=useRef(null),ref2=useRef(null);
+
+  return (
+    <div className="results-view">
+      <SectionTitle>{genotypeLabel} — Genotype Summary</SectionTitle>
+      <div className="kpi-grid">
+        <KPICard title="Replicates" value={replicates.length}/>
+        <KPICard title="Fields Analyzed" value={filtered.length}/>
+        <KPICard title="Total Tracks" value={stats.trackCount}/>
+        <KPICard title="Mean dI/dt" value={fmt4(stats.meanDIdt)} subtitle={`± ${fmt4(stats.semDIdt)} SEM`}/>
+        <KPICard title="Brightening" value={`${(stats.brightFrac*100).toFixed(1)}%`} color="var(--accent-green)"/>
+        <KPICard title="Dimming" value={`${(stats.dimFrac*100).toFixed(1)}%`} color="var(--accent-red)"/>
       </div>
 
-      {/* Track dI/dt Explorer */}
-      {allTrackKeys.length > 0 && (
-        <div className="glass-panel" style={{ marginTop: '24px', padding: '24px' }}>
-          <h3 className="chart-title" style={{ marginBottom: '16px' }}>
-            dI/dt over Time — Track Explorer
-          </h3>
-
-          {/* Selected track chips */}
-          {selectedTrackKeys.length > 0 && (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
-              {selectedTrackKeys.map((key, i) => (
-                <span
-                  key={key}
-                  style={{
-                    display: 'inline-flex', alignItems: 'center', gap: '6px',
-                    padding: '4px 10px', borderRadius: '999px', fontSize: '12px',
-                    background: TRACK_COLORS[i % TRACK_COLORS.length] + '33',
-                    border: `1px solid ${TRACK_COLORS[i % TRACK_COLORS.length]}`,
-                    color: TRACK_COLORS[i % TRACK_COLORS.length],
-                    cursor: 'pointer',
-                  }}
-                  onClick={() => toggleTrack(key)}
-                >
-                  {key}
-                  <X size={12} />
-                </span>
-              ))}
-              <button
-                style={{ fontSize: '11px', padding: '4px 10px', borderRadius: '999px', background: 'transparent', border: '1px solid var(--text-secondary)', color: 'var(--text-secondary)', cursor: 'pointer' }}
-                onClick={() => setSelectedTrackKeys([])}
-              >
-                Clear all
-              </button>
-            </div>
-          )}
-
-          {/* Search + track list */}
-          <div style={{ display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
-            <div style={{ flex: '0 0 280px' }}>
-              <input
-                type="text"
-                placeholder="Search track…"
-                value={trackSearch}
-                onChange={e => setTrackSearch(e.target.value)}
-                style={{
-                  width: '100%', padding: '6px 10px', borderRadius: '6px', fontSize: '12px',
-                  background: 'var(--input-bg, var(--bg-secondary))',
-                  border: '1px solid var(--tooltip-border)',
-                  color: 'var(--text-primary)',
-                  marginBottom: '8px', boxSizing: 'border-box',
-                }}
-              />
-              <div style={{
-                maxHeight: '200px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '4px',
-                border: '1px solid var(--tooltip-border)', borderRadius: '8px', padding: '8px',
-              }}>
-                {filteredTrackKeys.length === 0 && (
-                  <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>No tracks found</span>
-                )}
-                {filteredTrackKeys.map((key, i) => {
-                  const colorIdx = selectedTrackKeys.indexOf(key);
-                  const isSelected = colorIdx !== -1;
-                  const color = isSelected ? TRACK_COLORS[colorIdx % TRACK_COLORS.length] : 'var(--text-secondary)';
-                  return (
-                    <div
-                      key={key}
-                      onClick={() => toggleTrack(key)}
-                      style={{
-                        padding: '5px 10px', borderRadius: '6px', fontSize: '12px', cursor: 'pointer',
-                        background: isSelected ? color + '22' : 'transparent',
-                        border: `1px solid ${isSelected ? color : 'transparent'}`,
-                        color: isSelected ? color : 'var(--text-primary)',
-                        transition: 'all 0.15s',
-                        userSelect: 'none',
-                      }}
-                    >
-                      {key}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Line chart */}
-            <div ref={trackLineRef} style={{ flex: 1 }}>
-              {selectedTrackKeys.length === 0 ? (
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '260px', color: 'var(--text-secondary)', fontSize: '13px' }}>
-                  Select one or more tracks on the left to plot dI/dt over time
-                </div>
-              ) : (
-                <>
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '8px' }}>
-                    <button className="btn-export" onClick={() => handleExport(trackLineRef, 'track_dIdt_over_time.png')}>
-                      <Download size={14} /> PNG
-                    </button>
-                  </div>
-                  <ResponsiveContainer width="100%" height={260}>
-                    <ComposedChart data={trackLineData} margin={{ top: 10, right: 20, bottom: 24, left: 10 }} barCategoryGap="20%">
-                      <CartesianGrid strokeDasharray="3 3" stroke="var(--grid-stroke)" />
-                      <XAxis
-                        dataKey="time_mid_hr"
-                        tick={{ fill: 'var(--text-secondary)', fontSize: 11 }}
-                        label={{ value: 'Time (hr)', position: 'insideBottom', offset: -8, fill: 'var(--text-secondary)', fontSize: 11 }}
-                      />
-                      <YAxis
-                        tick={{ fill: 'var(--text-secondary)', fontSize: 11 }}
-                        label={{ value: 'dI/dt', angle: -90, position: 'insideLeft', fill: 'var(--text-secondary)', fontSize: 11 }}
-                      />
-                      <Tooltip
-                        contentStyle={{ background: 'var(--tooltip-bg)', border: '1px solid var(--tooltip-border)', borderRadius: '8px', color: 'var(--text-primary)', fontSize: '12px' }}
-                        itemStyle={{ color: 'var(--text-primary)' }}
-                        labelStyle={{ color: 'var(--text-secondary)' }}
-                        labelFormatter={v => `t = ${v} hr`}
-                        formatter={(val, name) => [val != null ? val.toFixed(4) : 'N/A', name]}
-                      />
-                      <ReferenceLine y={0} stroke="var(--text-secondary)" strokeDasharray="3 3" />
-                      <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '8px' }} />
-                      {selectedTrackKeys.map((key, i) => {
-                        const color = TRACK_COLORS[i % TRACK_COLORS.length];
-                        return [
-                          <Bar
-                            key={`bar-${key}`}
-                            dataKey={key}
-                            fill={color}
-                            radius={[3, 3, 0, 0]}
-                            legendType="rect"
-                            barSize={selectedTrackKeys.length > 1 ? undefined : 20}
-                          >
-                            {trackLineData.map((entry, idx) => (
-                              <Cell
-                                key={`cell-${idx}`}
-                                fill={
-                                  entry[key] == null
-                                    ? 'transparent'
-                                    : entry[key] >= 0
-                                    ? 'var(--accent-green)'
-                                    : 'var(--accent-red)'
-                                }
-                                fillOpacity={0.8}
-                              />
-                            ))}
-                          </Bar>,
-                          <Line
-                            key={`line-${key}`}
-                            type="linear"
-                            dataKey={key}
-                            stroke={color}
-                            strokeWidth={2}
-                            dot={false}
-                            activeDot={{ r: 4 }}
-                            legendType="none"
-                            connectNulls={false}
-                          />,
-                        ];
-                      })}
-                    </ComposedChart>
-                  </ResponsiveContainer>
-                </>
-              )}
-            </div>
+      <SectionTitle>Replicates</SectionTitle>
+      <div className="rep-card-grid">
+        {repStats.map(s=>(
+          <div key={s.replicate} className="glass-panel rep-card">
+            <div className="rep-card-title" style={{color:s.color}}>{s.replicate}</div>
+            <div className="rep-card-stat"><span>Tracks</span><strong>{s.trackCount}</strong></div>
+            <div className="rep-card-stat"><span>Mean dI/dt</span><strong>{fmt4(s.meanDIdt)}</strong></div>
+            <div className="rep-card-stat"><span>Brightening</span><strong style={{color:'var(--accent-green)'}}>{(s.brightFrac*100).toFixed(1)}%</strong></div>
+            <div className="rep-card-stat"><span>Dimming</span><strong style={{color:'var(--accent-red)'}}>{(s.dimFrac*100).toFixed(1)}%</strong></div>
           </div>
-        </div>
+        ))}
+      </div>
+
+      <ChartPanel title="Mean dI/dt per Replicate" chartRef={ref1} onExport={()=>exportChart(ref1.current,'genotype_replicates.png')}>
+        <ResponsiveContainer width="100%" height={220}>
+          <BarChart data={repBarData} margin={MARGIN}>
+            <CartesianGrid {...GRID_PROPS}/><XAxis dataKey="replicate" tick={TICK}/><YAxis tick={TICK}/>
+            <Tooltip {...TOOLTIP_STYLE}/><ReferenceLine y={0} stroke="var(--text-secondary)" strokeDasharray="3 3"/>
+            <Bar dataKey="mean" name="Mean dI/dt" radius={[4,4,0,0]}>
+              {repBarData.map((_,i)=><Cell key={i} fill={GEN_COLORS[i%GEN_COLORS.length]} fillOpacity={0.85}/>)}
+            </Bar>
+          </BarChart>
+        </ResponsiveContainer>
+      </ChartPanel>
+
+      {timeSeriesData.length>0&&(
+        <ChartPanel title="Mean dI/dt over Time" chartRef={ref2} onExport={()=>exportChart(ref2.current,'genotype_timeseries.png')}>
+          <ResponsiveContainer width="100%" height={240}>
+            <ComposedChart data={timeSeriesData} margin={MARGIN}>
+              <CartesianGrid {...GRID_PROPS}/>
+              <XAxis dataKey="time_hr" tick={TICK} label={{value:'Time (hr)',position:'insideBottom',offset:-8,fill:'var(--text-secondary)',fontSize:11}}/>
+              <YAxis tick={TICK} label={{value:'Mean dI/dt',angle:-90,position:'insideLeft',fill:'var(--text-secondary)',fontSize:11}}/>
+              <Tooltip {...TOOLTIP_STYLE}/><ReferenceLine y={0} stroke="var(--text-secondary)" strokeDasharray="3 3"/>
+              <Bar dataKey="mean_dI_dt" name="Mean dI/dt" radius={[2,2,0,0]} barSize={18}>
+                {timeSeriesData.map((e,i)=><Cell key={i} fill={e.mean_dI_dt>=0?'var(--accent-green)':'var(--accent-red)'} fillOpacity={0.7}/>)}
+              </Bar>
+              <Line type="linear" dataKey="mean_dI_dt" stroke={GEN_COLORS[0]} strokeWidth={2} dot={false} legendType="none"/>
+            </ComposedChart>
+          </ResponsiveContainer>
+        </ChartPanel>
+      )}
+    </div>
+  );
+}
+
+// === Level 3 — Replicate Summary ===
+
+function ReplicateView({ results, selection }) {
+  const { genotypeLabel } = selection;
+  const replicateLabel = selection.replicateLabel || selection.label;
+  const filtered = useMemo(()=>results.filter(r=>r.condition===genotypeLabel&&r.replicate===replicateLabel),[results,genotypeLabel,replicateLabel]);
+  const stats = useMemo(()=>computeStats(filtered),[filtered]);
+  const fields = useMemo(()=>[...new Set(filtered.map(r=>r.field||r.name))].sort(),[filtered]);
+  const fieldBarData = useMemo(()=>fields.map((f,i)=>{
+    const fr=filtered.filter(r=>(r.field||r.name)===f);
+    const fs=computeStats(fr);
+    return {field:f,mean:fs.meanDIdt!=null?+fs.meanDIdt.toFixed(5):0};
+  }),[filtered,fields]);
+  const timeByField = useMemo(()=>computeTimeSeries(filtered,'field'),[filtered]);
+  const ref1=useRef(null),ref2=useRef(null);
+
+  return (
+    <div className="results-view">
+      <SectionTitle>{genotypeLabel} / {replicateLabel} — Replicate Summary</SectionTitle>
+      <div className="kpi-grid">
+        <KPICard title="Fields" value={filtered.length}/>
+        <KPICard title="Total Tracks" value={stats.trackCount}/>
+        <KPICard title="Mean dI/dt" value={fmt4(stats.meanDIdt)}/>
+        <KPICard title="Brightening" value={`${(stats.brightFrac*100).toFixed(1)}%`} color="var(--accent-green)"/>
+        <KPICard title="Dimming" value={`${(stats.dimFrac*100).toFixed(1)}%`} color="var(--accent-red)"/>
+        <KPICard title="Stable" value={`${(stats.stableFrac*100).toFixed(1)}%`}/>
+      </div>
+
+      <ChartPanel title="Mean dI/dt per Field" chartRef={ref1} onExport={()=>exportChart(ref1.current,'replicate_fields.png')}>
+        <ResponsiveContainer width="100%" height={220}>
+          <BarChart data={fieldBarData} margin={MARGIN}>
+            <CartesianGrid {...GRID_PROPS}/><XAxis dataKey="field" tick={TICK}/><YAxis tick={TICK}/>
+            <Tooltip {...TOOLTIP_STYLE}/><ReferenceLine y={0} stroke="var(--text-secondary)" strokeDasharray="3 3"/>
+            <Bar dataKey="mean" name="Mean dI/dt" radius={[4,4,0,0]}>
+              {fieldBarData.map((_,i)=><Cell key={i} fill={GEN_COLORS[i%GEN_COLORS.length]} fillOpacity={0.85}/>)}
+            </Bar>
+          </BarChart>
+        </ResponsiveContainer>
+      </ChartPanel>
+
+      {timeByField.length>0&&(
+        <ChartPanel title="Mean dI/dt over Time per Field" chartRef={ref2} onExport={()=>exportChart(ref2.current,'replicate_timeseries.png')}>
+          <ResponsiveContainer width="100%" height={260}>
+            <LineChart data={timeByField} margin={MARGIN}>
+              <CartesianGrid {...GRID_PROPS}/>
+              <XAxis dataKey="time_hr" tick={TICK} label={{value:'Time (hr)',position:'insideBottom',offset:-8,fill:'var(--text-secondary)',fontSize:11}}/>
+              <YAxis tick={TICK} label={{value:'Mean dI/dt',angle:-90,position:'insideLeft',fill:'var(--text-secondary)',fontSize:11}}/>
+              <Tooltip {...TOOLTIP_STYLE}/><ReferenceLine y={0} stroke="var(--text-secondary)" strokeDasharray="3 3"/><Legend/>
+              {fields.map((f,i)=><Line key={f} type="linear" dataKey={f} stroke={GEN_COLORS[i%GEN_COLORS.length]} strokeWidth={2} dot={false} connectNulls={false}/>)}
+            </LineChart>
+          </ResponsiveContainer>
+        </ChartPanel>
+      )}
+    </div>
+  );
+}
+
+// === Level 4 — Field Summary ===
+
+const TRACK_COLS = [
+  {key:'track_id',label:'Track ID'},
+  {key:'track_length_points',label:'Length'},
+  {key:'mean_dI_dt',label:'Mean dI/dt',render:r=>fmt4(r.mean_dI_dt)},
+  {key:'n_brightening_intervals',label:'Bright'},
+  {key:'n_dimming_intervals',label:'Dim'},
+  {key:'n_stable_intervals',label:'Stable'},
+  {key:'start_mean_r',label:'Start Intensity',render:r=>fmt2(r.start_mean_r)},
+  {key:'end_mean_r',label:'End Intensity',render:r=>fmt2(r.end_mean_r)},
+  {key:'first_time_hr',label:'Start (hr)',render:r=>fmt2(r.first_time_hr)},
+  {key:'last_time_hr',label:'End (hr)',render:r=>fmt2(r.last_time_hr)},
+];
+
+function FieldView({ results, selection }) {
+  const fieldResult = useMemo(()=>results.find(r=>r.fieldId===selection.fieldId),[results,selection.fieldId]);
+  if (!fieldResult) return <NoData msg="No analysis results for this field. Upload an XLSX file and run analysis."/>;
+
+  const stats = useMemo(()=>computeStats([fieldResult]),[fieldResult]);
+  const trackBarData = (fieldResult.trackSummary||[]).map(t=>({name:`T${t.track_id}`,dI_dt:t.mean_dI_dt}));
+  const directionData = useMemo(()=>computeDirectionByTime(fieldResult.selectedIntervalDf),[fieldResult]);
+  const timeSeriesData = useMemo(()=>computeTimeSeries([fieldResult]),[fieldResult]);
+  const lifetimeData = useMemo(()=>{
+    const lengths=(fieldResult.trackSummary||[]).map(t=>t.track_length_points).filter(v=>v!=null);
+    if (!lengths.length) return [];
+    const mn=Math.min(...lengths),mx=Math.max(...lengths);
+    const bs=Math.max(1,Math.ceil((mx-mn+1)/10));
+    const counts={};
+    for(let b=mn;b<=mx;b+=bs) counts[b]=0;
+    lengths.forEach(l=>{const b=Math.floor((l-mn)/bs)*bs+mn; counts[b]=(counts[b]||0)+1;});
+    return Object.entries(counts).map(([bin,count])=>({bin:`${bin}–${Number(bin)+bs-1}`,count}));
+  },[fieldResult]);
+
+  const ref1=useRef(null),ref2=useRef(null),ref3=useRef(null),ref4=useRef(null);
+  const title=[selection.genotypeLabel,selection.replicateLabel,selection.fieldLabel||selection.label].filter(Boolean).join(' / ');
+
+  return (
+    <div className="results-view">
+      <SectionTitle>{title} — Field Summary</SectionTitle>
+      <div className="kpi-grid">
+        <KPICard title="Tracks" value={stats.trackCount}/>
+        <KPICard title="Mean dI/dt" value={fmt4(stats.meanDIdt)} subtitle={`SD ${fmt4(stats.sdDIdt)}`}/>
+        <KPICard title="Brightening Intervals" value={stats.bright} color="var(--accent-green)"/>
+        <KPICard title="Dimming Intervals" value={stats.dim} color="var(--accent-red)"/>
+        <KPICard title="Stable Intervals" value={stats.stable}/>
+        <KPICard title="Total Intervals" value={stats.total}/>
+      </div>
+
+      {directionData.length>0&&(
+        <ChartPanel title="Direction Summary (Fraction per Timepoint)" chartRef={ref1} onExport={()=>exportChart(ref1.current,'field_direction.png')}>
+          <ResponsiveContainer width="100%" height={240}>
+            <AreaChart data={directionData} margin={MARGIN}>
+              <CartesianGrid {...GRID_PROPS}/>
+              <XAxis dataKey="time_hr" tick={TICK} label={{value:'Time (hr)',position:'insideBottom',offset:-8,fill:'var(--text-secondary)',fontSize:11}}/>
+              <YAxis tick={TICK} domain={[0,1]}/><Tooltip {...TOOLTIP_STYLE}/><Legend/>
+              <Area type="stepAfter" dataKey="brightening" stackId="1" stroke="var(--accent-green)" fill="var(--accent-green)" fillOpacity={0.6}/>
+              <Area type="stepAfter" dataKey="stable" stackId="1" stroke="var(--text-secondary)" fill="var(--text-secondary)" fillOpacity={0.3}/>
+              <Area type="stepAfter" dataKey="dimming" stackId="1" stroke="var(--accent-red)" fill="var(--accent-red)" fillOpacity={0.6}/>
+            </AreaChart>
+          </ResponsiveContainer>
+        </ChartPanel>
       )}
 
-      {/* QC Attrition Table */}      {aggregatedQC.length > 0 && (
-        <div className="glass-panel" style={{ marginTop: '24px', padding: '24px' }}>
-          <h3 className="chart-title">Selection QC (Pipeline Attrition)</h3>
-          <Table columns={QC_COLUMNS} data={aggregatedQC} />
-        </div>
+      {timeSeriesData.length>0&&(
+        <ChartPanel title="Mean dI/dt per Time" chartRef={ref2} onExport={()=>exportChart(ref2.current,'field_timeseries.png')}>
+          <ResponsiveContainer width="100%" height={240}>
+            <ComposedChart data={timeSeriesData} margin={MARGIN}>
+              <CartesianGrid {...GRID_PROPS}/>
+              <XAxis dataKey="time_hr" tick={TICK} label={{value:'Time (hr)',position:'insideBottom',offset:-8,fill:'var(--text-secondary)',fontSize:11}}/>
+              <YAxis tick={TICK} label={{value:'Mean dI/dt',angle:-90,position:'insideLeft',fill:'var(--text-secondary)',fontSize:11}}/>
+              <Tooltip {...TOOLTIP_STYLE}/><ReferenceLine y={0} stroke="var(--text-secondary)" strokeDasharray="3 3"/>
+              <Bar dataKey="mean_dI_dt" name="Mean dI/dt" radius={[2,2,0,0]} barSize={18}>
+                {timeSeriesData.map((e,i)=><Cell key={i} fill={e.mean_dI_dt>=0?'var(--accent-green)':'var(--accent-red)'} fillOpacity={0.8}/>)}
+              </Bar>
+              <Line type="linear" dataKey="mean_dI_dt" stroke="var(--text-secondary)" strokeWidth={1.5} dot={false} legendType="none"/>
+            </ComposedChart>
+          </ResponsiveContainer>
+        </ChartPanel>
       )}
 
-      {/* Track Point Detail Table */}
-      {allTrackKeys.length > 0 && (
-        <div className="glass-panel" style={{ marginTop: '24px', padding: '24px' }}>
-          <h3 className="chart-title" style={{ marginBottom: '16px' }}>Track Point Details</h3>
-          <div style={{ display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
-            {/* Track selector */}
-            <div style={{ flex: '0 0 280px' }}>
-              <input
-                type="text"
-                placeholder="Search track…"
-                value={detailSearch}
-                onChange={e => setDetailSearch(e.target.value)}
-                style={{
-                  width: '100%', padding: '6px 10px', borderRadius: '6px', fontSize: '12px',
-                  background: 'var(--input-bg, var(--bg-secondary))',
-                  border: '1px solid var(--tooltip-border)',
-                  color: 'var(--text-primary)',
-                  marginBottom: '8px', boxSizing: 'border-box',
-                }}
-              />
-              <div style={{
-                maxHeight: '300px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '4px',
-                border: '1px solid var(--tooltip-border)', borderRadius: '8px', padding: '8px',
-              }}>
-                {filteredDetailKeys.length === 0 && (
-                  <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>No tracks found</span>
-                )}
-                {filteredDetailKeys.map(key => {
-                  const isSelected = key === selectedDetailKey;
-                  return (
-                    <div
-                      key={key}
-                      onClick={() => setSelectedDetailKey(isSelected ? null : key)}
-                      style={{
-                        padding: '5px 10px', borderRadius: '6px', fontSize: '12px', cursor: 'pointer',
-                        background: isSelected ? 'var(--accent-blue, #60a5fa)22' : 'transparent',
-                        border: `1px solid ${isSelected ? 'var(--accent-blue, #60a5fa)' : 'transparent'}`,
-                        color: isSelected ? 'var(--accent-blue, #60a5fa)' : 'var(--text-primary)',
-                        transition: 'all 0.15s',
-                        userSelect: 'none',
-                      }}
-                    >
-                      {key}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Detail table */}
-            <div style={{ flex: 1, minWidth: 0 }}>
-              {selectedDetailKey ? (
-                <>
-                  <div style={{ fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '8px' }}>
-                    {detailRows.length} points in <strong style={{ color: 'var(--text-primary)' }}>{selectedDetailKey}</strong>
-                  </div>
-                  <Table columns={POINT_DETAIL_COLUMNS} data={detailRows} />
-                </>
-              ) : (
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '200px', color: 'var(--text-secondary)', fontSize: '13px' }}>
-                  Select a track on the left to view its points
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
+      {trackBarData.length>0&&(
+        <ChartPanel title={`Mean dI/dt per Track (${trackBarData.length} tracks)`} chartRef={ref3} onExport={()=>exportChart(ref3.current,'field_per_track.png')}>
+          <ResponsiveContainer width="100%" height={240}>
+            <BarChart data={trackBarData} margin={MARGIN}>
+              <CartesianGrid {...GRID_PROPS}/><XAxis dataKey="name" tick={TICK}/><YAxis tick={TICK}/>
+              <Tooltip {...TOOLTIP_STYLE}/><ReferenceLine y={0} stroke="var(--text-secondary)" strokeDasharray="3 3"/>
+              <Bar dataKey="dI_dt" name="Mean dI/dt" radius={[4,4,0,0]}>
+                {trackBarData.map((e,i)=><Cell key={i} fill={e.dI_dt>=0?'var(--accent-green)':'var(--accent-red)'} fillOpacity={0.85}/>)}
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+        </ChartPanel>
       )}
 
-      {/* Track-Level Detail Table */}
-      <div className="glass-panel" style={{ marginTop: '24px', padding: '24px' }}>
-        <h3 className="chart-title">Track-Level Summary ({trackTableData.length} tracks)</h3>
-        <Table columns={TRACK_COLUMNS} data={trackTableData} />
+      {lifetimeData.length>0&&(
+        <ChartPanel title="Track Length Distribution" chartRef={ref4} onExport={()=>exportChart(ref4.current,'field_lifetime.png')}>
+          <ResponsiveContainer width="100%" height={200}>
+            <BarChart data={lifetimeData} margin={MARGIN}>
+              <CartesianGrid {...GRID_PROPS}/><XAxis dataKey="bin" tick={TICK}/><YAxis tick={TICK}/>
+              <Tooltip {...TOOLTIP_STYLE}/>
+              <Bar dataKey="count" name="Track Count" fill="var(--accent-blue)" fillOpacity={0.75} radius={[2,2,0,0]}/>
+            </BarChart>
+          </ResponsiveContainer>
+        </ChartPanel>
+      )}
+
+      {fieldResult.trackSummary?.length>0&&(
+        <div className="glass-panel results-table-panel">
+          <div className="chart-header"><h3 className="chart-title">Track Summary ({fieldResult.trackSummary.length} tracks)</h3></div>
+          <Table columns={TRACK_COLS} data={fieldResult.trackSummary}/>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// === Level 5 — Track Detail ===
+
+const POINT_COLS = [
+  {key:'frame_index_kept',label:'Frame'},
+  {key:'blob_id_in_frame',label:'Blob ID'},
+  {key:'time_hr',label:'Time (hr)',render:r=>fmt4(r.time_hr)},
+  {key:'mean_r',label:'Intensity',render:r=>fmt2(r.mean_r)},
+  {key:'x',label:'X (px)',render:r=>fmt2(r.x)},
+  {key:'y',label:'Y (px)',render:r=>fmt2(r.y)},
+];
+
+const INTERVAL_COLS = [
+  {key:'frame_t',label:'Frame (t)'},
+  {key:'frame_t1',label:'Frame (t+1)'},
+  {key:'time_mid_hr',label:'Time Mid (hr)',render:r=>fmt4(r.time_mid_hr)},
+  {key:'dI_dt',label:'dI/dt',render:r=>fmt4(r.dI_dt)},
+  {key:'phase_class',label:'Phase',render:r=>(
+    <span style={{color:r.phase_class==='brightening'?'var(--accent-green)':r.phase_class==='dimming'?'var(--accent-red)':'var(--text-secondary)',fontWeight:600}}>
+      {r.phase_class}
+    </span>
+  )},
+];
+
+function TrackView({ results, selection }) {
+  const fieldResult = useMemo(()=>results.find(r=>r.fieldId===selection.fieldId),[results,selection.fieldId]);
+  const trackId = selection.trackId;
+  const trackSummary = useMemo(()=>fieldResult?.trackSummary?.find(t=>t.track_id===trackId),[fieldResult,trackId]);
+  const points = useMemo(()=>(fieldResult?.selectedPointDf||[]).filter(p=>p.track_id===trackId).sort((a,b)=>a.time_hr-b.time_hr),[fieldResult,trackId]);
+  const intervals = useMemo(()=>(fieldResult?.selectedIntervalDf||[]).filter(iv=>iv.track_id===trackId).sort((a,b)=>a.time_t_hr-b.time_t_hr),[fieldResult,trackId]);
+
+  const ref1=useRef(null),ref2=useRef(null);
+  if (!fieldResult) return <NoData msg="Run analysis first."/>;
+  if (!trackSummary) return <NoData msg={`Track ${trackId} not found in results.`}/>;
+
+  const intensityData = points.map(p=>({time_hr:p.time_hr,mean_r:p.mean_r}));
+  const dIdtData = intervals.map(iv=>({time_hr:iv.time_mid_hr,dI_dt:iv.dI_dt,phase:iv.phase_class}));
+  const title=[selection.genotypeLabel,selection.replicateLabel,selection.fieldLabel].filter(Boolean).join(' / ');
+
+  return (
+    <div className="results-view">
+      <SectionTitle>{title} — Track {trackId}</SectionTitle>
+      <div className="kpi-grid">
+        <KPICard title="Track ID" value={trackId}/>
+        <KPICard title="Length (frames)" value={trackSummary.track_length_points}/>
+        <KPICard title="Mean dI/dt" value={fmt4(trackSummary.mean_dI_dt)}/>
+        <KPICard title="Start Intensity" value={fmt2(trackSummary.start_mean_r)}/>
+        <KPICard title="End Intensity" value={fmt2(trackSummary.end_mean_r)}/>
+        <KPICard title="Brightening Intervals" value={trackSummary.n_brightening_intervals} color="var(--accent-green)"/>
+      </div>
+
+      <ChartPanel title="Intensity over Time" chartRef={ref1} onExport={()=>exportChart(ref1.current,`track_${trackId}_intensity.png`)}>
+        <div style={{fontSize:'0.7rem',color:'var(--text-secondary)',marginBottom:8,display:'flex',gap:16}}>
+          <span style={{color:'var(--accent-green)'}}>■ Brightening</span>
+          <span style={{color:'var(--accent-red)'}}>■ Dimming</span>
+          <span style={{color:'var(--text-secondary)'}}>■ Stable</span>
+        </div>
+        <ResponsiveContainer width="100%" height={260}>
+          <ComposedChart data={intensityData} margin={MARGIN}>
+            <CartesianGrid {...GRID_PROPS}/>
+            <XAxis dataKey="time_hr" tick={TICK} label={{value:'Time (hr)',position:'insideBottom',offset:-8,fill:'var(--text-secondary)',fontSize:11}}/>
+            <YAxis tick={TICK} label={{value:'Intensity',angle:-90,position:'insideLeft',fill:'var(--text-secondary)',fontSize:11}}/>
+            <Tooltip {...TOOLTIP_STYLE}/>
+            {intervals.map((iv,i)=>(
+              <ReferenceArea key={i} x1={+iv.time_t_hr.toFixed(6)} x2={+iv.time_t1_hr.toFixed(6)}
+                fill={iv.phase_class==='brightening'?'#34d399':iv.phase_class==='dimming'?'#f87171':'#b0bcd0'}
+                fillOpacity={0.18} strokeOpacity={0}/>
+            ))}
+            <Line type="linear" dataKey="mean_r" name="Intensity" stroke="var(--accent-blue)" strokeWidth={2.5} dot={{r:3,fill:'var(--accent-blue)',strokeWidth:0}}/>
+          </ComposedChart>
+        </ResponsiveContainer>
+      </ChartPanel>
+
+      {dIdtData.length>0&&(
+        <ChartPanel title="dI/dt over Time" chartRef={ref2} onExport={()=>exportChart(ref2.current,`track_${trackId}_dIdt.png`)}>
+          <ResponsiveContainer width="100%" height={220}>
+            <BarChart data={dIdtData} margin={MARGIN}>
+              <CartesianGrid {...GRID_PROPS}/>
+              <XAxis dataKey="time_hr" tick={TICK} label={{value:'Time (hr)',position:'insideBottom',offset:-8,fill:'var(--text-secondary)',fontSize:11}}/>
+              <YAxis tick={TICK} label={{value:'dI/dt',angle:-90,position:'insideLeft',fill:'var(--text-secondary)',fontSize:11}}/>
+              <Tooltip {...TOOLTIP_STYLE}/><ReferenceLine y={0} stroke="var(--text-secondary)" strokeDasharray="3 3"/>
+              <Bar dataKey="dI_dt" name="dI/dt" radius={[2,2,0,0]}>
+                {dIdtData.map((e,i)=><Cell key={i} fill={e.phase==='brightening'?'var(--accent-green)':e.phase==='dimming'?'var(--accent-red)':'var(--text-secondary)'} fillOpacity={0.85}/>)}
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+        </ChartPanel>
+      )}
+
+      <SectionTitle>Raw Point Data</SectionTitle>
+      <div className="glass-panel results-table-panel" style={{marginBottom:24}}>
+        <Table columns={POINT_COLS} data={points.slice(0,200)}/>
+        {points.length>200&&<div style={{padding:'8px 16px',fontSize:'0.72rem',color:'var(--text-secondary)'}}>Showing 200 of {points.length} rows</div>}
+      </div>
+
+      <SectionTitle>Interval QC — Blob Linkage</SectionTitle>
+      <div className="glass-panel results-table-panel">
+        <Table columns={INTERVAL_COLS} data={intervals}/>
       </div>
     </div>
   );
+}
+
+// === Main export ===
+
+export default function Dashboard({ results, selection }) {
+  if (!results || results.length === 0) {
+    return (
+      <div style={{textAlign:'center',padding:'64px 32px',color:'var(--text-secondary)'}}>
+        <p style={{fontSize:'1rem',marginBottom:'8px'}}>No analysis results yet.</p>
+        <p style={{fontSize:'0.85rem'}}>Upload XLSX files into the field nodes, then click <strong style={{color:'var(--accent-blue)'}}>Run Analysis</strong>.</p>
+      </div>
+    );
+  }
+  switch (selection?.type) {
+    case 'genotype': return <GenotypeView results={results} selection={selection}/>;
+    case 'replicate': return <ReplicateView results={results} selection={selection}/>;
+    case 'field': return <FieldView results={results} selection={selection}/>;
+    case 'track': return <TrackView results={results} selection={selection}/>;
+    default: return <ExperimentView results={results}/>;
+  }
 }

@@ -806,3 +806,88 @@ td {
   color: var(--accent-blue);
   background: rgba(59, 130, 246, 0.08);
 }
+
+/* ── Dashboard 5-level view ───────────────────────────────────────────── */
+
+.results-view {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.results-section-title {
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: -8px;
+}
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 12px;
+}
+
+.kpi-card {
+  padding: 16px 18px;
+}
+
+.kpi-title {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+}
+
+.kpi-value {
+  font-size: 1.45rem;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.kpi-subtitle {
+  font-size: 0.65rem;
+  color: var(--text-secondary);
+  margin-top: 4px;
+}
+
+.rep-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.rep-card {
+  padding: 16px;
+}
+
+.rep-card-title {
+  font-size: 0.9rem;
+  font-weight: 600;
+  margin-bottom: 12px;
+}
+
+.rep-card-stat {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.75rem;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--border-glass);
+  color: var(--text-secondary);
+}
+
+.rep-card-stat:last-child {
+  border-bottom: none;
+}
+
+.results-table-panel {
+  padding: 0;
+  overflow: hidden;
+}
+
+.results-table-panel .chart-header {
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--border-glass);
+}
