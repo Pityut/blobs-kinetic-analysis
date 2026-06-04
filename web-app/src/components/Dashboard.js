@@ -188,7 +188,6 @@ const TOGGLE_BTN_STYLE = (active, color) => ({
 });
 
 function ComparisonPanel({ statsPerGenotype, timeSeriesData, genotypes }) {
-  const [open, setOpen] = useState(true);
   const [showWT, setShowWT] = useState(true);
   const [showKO, setShowKO] = useState(true);
   const ref1 = useRef(null), ref2 = useRef(null);
@@ -227,99 +226,82 @@ function ComparisonPanel({ statsPerGenotype, timeSeriesData, genotypes }) {
   const visibleKeys = [showWT && wtKey, showKO && koKey].filter(Boolean);
 
   return (
-    <div className="glass-panel" style={{ padding: 0, overflow: 'hidden' }}>
-      {/* Header */}
-      <button
-        onClick={() => setOpen(v => !v)}
-        style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 10, padding: '14px 20px', background: 'none', border: 'none', cursor: 'pointer', borderBottom: open ? '1px solid var(--border-glass)' : 'none' }}
-      >
-        <span style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text-primary)', flex: 1, textAlign: 'left' }}>
-          WT vs CD147KO Comparison
-        </span>
-        <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>{open ? '▲ Collapse' : '▼ Expand'}</span>
-      </button>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      {/* Toggles */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginRight: 4 }}>Show:</span>
+        <button style={TOGGLE_BTN_STYLE(showWT, GEN_COLORS[0])} onClick={() => setShowWT(v => !v)}>{wtKey}</button>
+        <button style={TOGGLE_BTN_STYLE(showKO, GEN_COLORS[1])} onClick={() => setShowKO(v => !v)}>{koKey}</button>
+        <button
+          style={TOGGLE_BTN_STYLE(showWT && showKO, '#a78bfa')}
+          onClick={() => { setShowWT(true); setShowKO(true); }}
+        >Both</button>
+      </div>
 
-      {open && (
-        <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: 20 }}>
-
-          {/* Toggles */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginRight: 4 }}>Show:</span>
-            <button style={TOGGLE_BTN_STYLE(showWT, GEN_COLORS[0])} onClick={() => setShowWT(v => !v)}>{wtKey}</button>
-            <button style={TOGGLE_BTN_STYLE(showKO, GEN_COLORS[1])} onClick={() => setShowKO(v => !v)}>{koKey}</button>
-            <button
-              style={TOGGLE_BTN_STYLE(showWT && showKO, '#a78bfa')}
-              onClick={() => { setShowWT(true); setShowKO(true); }}
-            >Both</button>
+      {/* Plot 1 — Overlay time-series */}
+      {visibleKeys.length > 0 && overlaySeries.length > 0 && (
+        <div className="glass-panel chart-container" ref={ref1} style={{ margin: 0 }}>
+          <div className="chart-header">
+            <h3 className="chart-title">Mean Kinetic Curves Overlay</h3>
+            <button className="btn-export" onClick={() => exportChart(ref1.current, 'comparison_overlay.png')}><Download size={14} /> PNG</button>
           </div>
+          <ResponsiveContainer width="100%" height={280}>
+            <LineChart data={overlaySeries} margin={MARGIN}>
+              <CartesianGrid {...GRID_PROPS} />
+              <XAxis dataKey="time_hr" tick={TICK} label={{ value: 'Time (hr)', position: 'insideBottom', offset: -8, fill: 'var(--text-secondary)', fontSize: 11 }} />
+              <YAxis tick={TICK} label={{ value: 'Mean dI/dt', angle: -90, position: 'insideLeft', fill: 'var(--text-secondary)', fontSize: 11 }} />
+              <Tooltip {...TOOLTIP_STYLE} formatter={(v, name) => [v != null ? v.toFixed(5) : '—', name]} />
+              <ReferenceLine y={0} stroke="var(--text-secondary)" strokeDasharray="3 3" />
+              <Legend />
+              {showWT && <Line type="linear" dataKey={wtKey} stroke={GEN_COLORS[0]} strokeWidth={2.5} dot={false} connectNulls={false} />}
+              {showKO && koKey && <Line type="linear" dataKey={koKey} stroke={GEN_COLORS[1]} strokeWidth={2.5} dot={false} connectNulls={false} />}
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      )}
 
-          {/* Plot 1 — Overlay time-series */}
-          {visibleKeys.length > 0 && overlaySeries.length > 0 && (
-            <div className="glass-panel chart-container" ref={ref1} style={{ margin: 0 }}>
-              <div className="chart-header">
-                <h3 className="chart-title">Mean Kinetic Curves Overlay</h3>
-                <button className="btn-export" onClick={() => exportChart(ref1.current, 'comparison_overlay.png')}><Download size={14} /> PNG</button>
+      {/* Plot 2 — Bar comparison with SD */}
+      {barData.length > 0 && (
+        <div className="glass-panel chart-container" ref={ref2} style={{ margin: 0 }}>
+          <div className="chart-header">
+            <h3 className="chart-title">Genotype Average Comparison (mean ± SD)</h3>
+            <button className="btn-export" onClick={() => exportChart(ref2.current, 'comparison_bar.png')}><Download size={14} /> PNG</button>
+          </div>
+          <ResponsiveContainer width="100%" height={260}>
+            <BarChart data={barData} margin={MARGIN}>
+              <CartesianGrid {...GRID_PROPS} />
+              <XAxis dataKey="genotype" tick={TICK} />
+              <YAxis tick={TICK} label={{ value: 'Mean dI/dt', angle: -90, position: 'insideLeft', fill: 'var(--text-secondary)', fontSize: 11 }} />
+              <Tooltip
+                {...TOOLTIP_STYLE}
+                content={({ active, payload }) => {
+                  if (!active || !payload?.length) return null;
+                  const d = payload[0].payload;
+                  return (
+                    <div style={{ ...TOOLTIP_STYLE.contentStyle, padding: '10px 14px', lineHeight: 1.8 }}>
+                      <div style={{ fontWeight: 700, marginBottom: 4 }}>{d.genotype}</div>
+                      <div>Mean dI/dt: <strong>{d.mean.toFixed(5)}</strong></div>
+                      <div>SD: <strong>{d.sd.toFixed(5)}</strong></div>
+                      <div>Tracks: <strong>{d.tracks}</strong></div>
+                    </div>
+                  );
+                }}
+              />
+              <ReferenceLine y={0} stroke="var(--text-secondary)" strokeDasharray="3 3" />
+              <Bar dataKey="mean" name="Mean dI/dt" radius={[4, 4, 0, 0]}>
+                <ErrorBar dataKey="sd" width={8} strokeWidth={2} stroke="rgba(255,255,255,0.5)" />
+                {barData.map((e, i) => <Cell key={i} fill={e.color} fillOpacity={0.85} />)}
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+          {/* n summary */}
+          <div style={{ display: 'flex', gap: 24, padding: '8px 20px 16px', flexWrap: 'wrap' }}>
+            {barData.map(d => (
+              <div key={d.genotype} style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+                <span style={{ color: d.color, fontWeight: 700 }}>{d.genotype}</span>: n={d.tracks} tracks, mean={d.mean.toFixed(5)}, SD={d.sd.toFixed(5)}
               </div>
-              <ResponsiveContainer width="100%" height={280}>
-                <LineChart data={overlaySeries} margin={MARGIN}>
-                  <CartesianGrid {...GRID_PROPS} />
-                  <XAxis dataKey="time_hr" tick={TICK} label={{ value: 'Time (hr)', position: 'insideBottom', offset: -8, fill: 'var(--text-secondary)', fontSize: 11 }} />
-                  <YAxis tick={TICK} label={{ value: 'Mean dI/dt', angle: -90, position: 'insideLeft', fill: 'var(--text-secondary)', fontSize: 11 }} />
-                  <Tooltip {...TOOLTIP_STYLE} formatter={(v, name) => [v != null ? v.toFixed(5) : '—', name]} />
-                  <ReferenceLine y={0} stroke="var(--text-secondary)" strokeDasharray="3 3" />
-                  <Legend />
-                  {showWT && <Line type="linear" dataKey={wtKey} stroke={GEN_COLORS[0]} strokeWidth={2.5} dot={false} connectNulls={false} />}
-                  {showKO && koKey && <Line type="linear" dataKey={koKey} stroke={GEN_COLORS[1]} strokeWidth={2.5} dot={false} connectNulls={false} />}
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-          )}
-
-          {/* Plot 2 — Bar comparison with SD */}
-          {barData.length > 0 && (
-            <div className="glass-panel chart-container" ref={ref2} style={{ margin: 0 }}>
-              <div className="chart-header">
-                <h3 className="chart-title">Genotype Average Comparison (mean ± SD)</h3>
-                <button className="btn-export" onClick={() => exportChart(ref2.current, 'comparison_bar.png')}><Download size={14} /> PNG</button>
-              </div>
-              <ResponsiveContainer width="100%" height={260}>
-                <BarChart data={barData} margin={MARGIN}>
-                  <CartesianGrid {...GRID_PROPS} />
-                  <XAxis dataKey="genotype" tick={TICK} />
-                  <YAxis tick={TICK} label={{ value: 'Mean dI/dt', angle: -90, position: 'insideLeft', fill: 'var(--text-secondary)', fontSize: 11 }} />
-                  <Tooltip
-                    {...TOOLTIP_STYLE}
-                    content={({ active, payload }) => {
-                      if (!active || !payload?.length) return null;
-                      const d = payload[0].payload;
-                      return (
-                        <div style={{ ...TOOLTIP_STYLE.contentStyle, padding: '10px 14px', lineHeight: 1.8 }}>
-                          <div style={{ fontWeight: 700, marginBottom: 4 }}>{d.genotype}</div>
-                          <div>Mean dI/dt: <strong>{d.mean.toFixed(5)}</strong></div>
-                          <div>SD: <strong>{d.sd.toFixed(5)}</strong></div>
-                          <div>Tracks: <strong>{d.tracks}</strong></div>
-                        </div>
-                      );
-                    }}
-                  />
-                  <ReferenceLine y={0} stroke="var(--text-secondary)" strokeDasharray="3 3" />
-                  <Bar dataKey="mean" name="Mean dI/dt" radius={[4, 4, 0, 0]}>
-                    <ErrorBar dataKey="sd" width={8} strokeWidth={2} stroke="rgba(255,255,255,0.5)" />
-                    {barData.map((e, i) => <Cell key={i} fill={e.color} fillOpacity={0.85} />)}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-              {/* n summary */}
-              <div style={{ display: 'flex', gap: 24, padding: '8px 20px 16px', flexWrap: 'wrap' }}>
-                {barData.map(d => (
-                  <div key={d.genotype} style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
-                    <span style={{ color: d.color, fontWeight: 700 }}>{d.genotype}</span>: n={d.tracks} tracks, mean={d.mean.toFixed(5)}, SD={d.sd.toFixed(5)}
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
+            ))}
+          </div>
         </div>
       )}
     </div>
@@ -329,6 +311,7 @@ function ComparisonPanel({ statsPerGenotype, timeSeriesData, genotypes }) {
 // === Level 1 — Experiment Summary ===
 
 function ExperimentView({ results }) {
+  const [tab, setTab] = useState('summary');
   const genotypes = useMemo(()=>[...new Set(results.map(r=>r.condition))],[results]);
   const statsPerGenotype = useMemo(()=>
     genotypes.map((g,i)=>({genotype:g,color:GEN_COLORS[i%GEN_COLORS.length],...computeStats(results.filter(r=>r.condition===g))})),
@@ -347,60 +330,86 @@ function ExperimentView({ results }) {
 
   const ref1=useRef(null),ref2=useRef(null),ref3=useRef(null);
 
+  const hasComparison = genotypes.length >= 2;
+
   return (
     <div className="results-view">
-      <SectionTitle>Experiment Summary</SectionTitle>
-      <div className="kpi-grid">
-        {statsPerGenotype.map(s=>(
-          <React.Fragment key={s.genotype}>
-            <KPICard title={`${s.genotype} — Mean dI/dt`} value={fmt4(s.meanDIdt)} subtitle={`SD ${fmt4(s.sdDIdt)}`} color={s.color} />
-            <KPICard title={`${s.genotype} — Tracks`} value={s.trackCount} />
-            <KPICard title={`${s.genotype} — Brightening`} value={`${(s.brightFrac*100).toFixed(1)}%`} color="var(--accent-green)" />
-          </React.Fragment>
-        ))}
-        {pResult && <KPICard title="p-value (Welch's t-test)" value={fmtP(pResult.p)} subtitle={`t=${pResult.t}, df=${pResult.df}`} color={pResult.p<0.05?'var(--accent-green)':'var(--text-secondary)'} />}
+      {/* Tab bar */}
+      <div className="dash-tab-bar">
+        <button
+          className={`dash-tab${tab === 'summary' ? ' active' : ''}`}
+          onClick={() => setTab('summary')}
+        >
+          Overview
+        </button>
+        {hasComparison && (
+          <button
+            className={`dash-tab${tab === 'compare' ? ' active' : ''}`}
+            onClick={() => setTab('compare')}
+          >
+            <span className="tab-dot" style={{ background: GEN_COLORS[0] }} />
+            <span className="tab-dot" style={{ background: GEN_COLORS[1], marginLeft: -4, marginRight: 7 }} />
+            Compare {genotypes[0]} vs {genotypes[1]}
+          </button>
+        )}
       </div>
 
-      <ChartPanel title="Mean dI/dt per Genotype (mean ± SEM)" chartRef={ref1} onExport={()=>exportChart(ref1.current,'experiment_mean_dIdt.png')}>
-        <ResponsiveContainer width="100%" height={260}>
-          <BarChart data={comparisonData} margin={MARGIN}>
-            <CartesianGrid {...GRID_PROPS}/><XAxis dataKey="genotype" tick={TICK}/><YAxis tick={TICK}/>
-            <Tooltip {...TOOLTIP_STYLE}/><ReferenceLine y={0} stroke="var(--text-secondary)" strokeDasharray="3 3"/>
-            <Bar dataKey="mean" name="Mean dI/dt" radius={[4,4,0,0]}>
-              <ErrorBar dataKey="errorVal" width={6} strokeWidth={2} stroke="rgba(255,255,255,0.4)"/>
-              {comparisonData.map((e,i)=><Cell key={i} fill={e.color} fillOpacity={0.85}/>)}
-            </Bar>
-          </BarChart>
-        </ResponsiveContainer>
-      </ChartPanel>
+      {tab === 'summary' && (
+        <>
+          <SectionTitle>Experiment Summary</SectionTitle>
+          <div className="kpi-grid">
+            {statsPerGenotype.map(s=>(
+              <React.Fragment key={s.genotype}>
+                <KPICard title={`${s.genotype} — Mean dI/dt`} value={fmt4(s.meanDIdt)} subtitle={`SD ${fmt4(s.sdDIdt)}`} color={s.color} />
+                <KPICard title={`${s.genotype} — Tracks`} value={s.trackCount} />
+                <KPICard title={`${s.genotype} — Brightening`} value={`${(s.brightFrac*100).toFixed(1)}%`} color="var(--accent-green)" />
+              </React.Fragment>
+            ))}
+            {pResult && <KPICard title="p-value (Welch's t-test)" value={fmtP(pResult.p)} subtitle={`t=${pResult.t}, df=${pResult.df}`} color={pResult.p<0.05?'var(--accent-green)':'var(--text-secondary)'} />}
+          </div>
 
-      <ChartPanel title="Direction Fraction per Genotype" chartRef={ref2} onExport={()=>exportChart(ref2.current,'experiment_direction.png')}>
-        <ResponsiveContainer width="100%" height={260}>
-          <BarChart data={directionData} margin={MARGIN}>
-            <CartesianGrid {...GRID_PROPS}/><XAxis dataKey="genotype" tick={TICK}/><YAxis tick={TICK} unit="%" domain={[0,100]}/>
-            <Tooltip {...TOOLTIP_STYLE}/><Legend/>
-            <Bar dataKey="Brightening" stackId="a" fill="var(--accent-green)" fillOpacity={0.85}/>
-            <Bar dataKey="Stable" stackId="a" fill="var(--text-secondary)" fillOpacity={0.4}/>
-            <Bar dataKey="Dimming" stackId="a" fill="var(--accent-red)" fillOpacity={0.85} radius={[4,4,0,0]}/>
-          </BarChart>
-        </ResponsiveContainer>
-      </ChartPanel>
+          <ChartPanel title="Mean dI/dt per Genotype (mean ± SEM)" chartRef={ref1} onExport={()=>exportChart(ref1.current,'experiment_mean_dIdt.png')}>
+            <ResponsiveContainer width="100%" height={260}>
+              <BarChart data={comparisonData} margin={MARGIN}>
+                <CartesianGrid {...GRID_PROPS}/><XAxis dataKey="genotype" tick={TICK}/><YAxis tick={TICK}/>
+                <Tooltip {...TOOLTIP_STYLE}/><ReferenceLine y={0} stroke="var(--text-secondary)" strokeDasharray="3 3"/>
+                <Bar dataKey="mean" name="Mean dI/dt" radius={[4,4,0,0]}>
+                  <ErrorBar dataKey="errorVal" width={6} strokeWidth={2} stroke="rgba(255,255,255,0.4)"/>
+                  {comparisonData.map((e,i)=><Cell key={i} fill={e.color} fillOpacity={0.85}/>)}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </ChartPanel>
 
-      {timeSeriesData.length>0&&(
-        <ChartPanel title="Mean dI/dt over Time (all genotypes)" chartRef={ref3} onExport={()=>exportChart(ref3.current,'experiment_timeseries.png')}>
-          <ResponsiveContainer width="100%" height={260}>
-            <LineChart data={timeSeriesData} margin={MARGIN}>
-              <CartesianGrid {...GRID_PROPS}/>
-              <XAxis dataKey="time_hr" tick={TICK} label={{value:'Time (hr)',position:'insideBottom',offset:-8,fill:'var(--text-secondary)',fontSize:11}}/>
-              <YAxis tick={TICK} label={{value:'Mean dI/dt',angle:-90,position:'insideLeft',fill:'var(--text-secondary)',fontSize:11}}/>
-              <Tooltip {...TOOLTIP_STYLE}/><ReferenceLine y={0} stroke="var(--text-secondary)" strokeDasharray="3 3"/><Legend/>
-              {genotypes.map((g,i)=><Line key={g} type="linear" dataKey={g} stroke={GEN_COLORS[i%GEN_COLORS.length]} strokeWidth={2} dot={false} connectNulls={false}/>)}
-            </LineChart>
-          </ResponsiveContainer>
-        </ChartPanel>
+          <ChartPanel title="Direction Fraction per Genotype" chartRef={ref2} onExport={()=>exportChart(ref2.current,'experiment_direction.png')}>
+            <ResponsiveContainer width="100%" height={260}>
+              <BarChart data={directionData} margin={MARGIN}>
+                <CartesianGrid {...GRID_PROPS}/><XAxis dataKey="genotype" tick={TICK}/><YAxis tick={TICK} unit="%" domain={[0,100]}/>
+                <Tooltip {...TOOLTIP_STYLE}/><Legend/>
+                <Bar dataKey="Brightening" stackId="a" fill="var(--accent-green)" fillOpacity={0.85}/>
+                <Bar dataKey="Stable" stackId="a" fill="var(--text-secondary)" fillOpacity={0.4}/>
+                <Bar dataKey="Dimming" stackId="a" fill="var(--accent-red)" fillOpacity={0.85} radius={[4,4,0,0]}/>
+              </BarChart>
+            </ResponsiveContainer>
+          </ChartPanel>
+
+          {timeSeriesData.length>0&&(
+            <ChartPanel title="Mean dI/dt over Time (all genotypes)" chartRef={ref3} onExport={()=>exportChart(ref3.current,'experiment_timeseries.png')}>
+              <ResponsiveContainer width="100%" height={260}>
+                <LineChart data={timeSeriesData} margin={MARGIN}>
+                  <CartesianGrid {...GRID_PROPS}/>
+                  <XAxis dataKey="time_hr" tick={TICK} label={{value:'Time (hr)',position:'insideBottom',offset:-8,fill:'var(--text-secondary)',fontSize:11}}/>
+                  <YAxis tick={TICK} label={{value:'Mean dI/dt',angle:-90,position:'insideLeft',fill:'var(--text-secondary)',fontSize:11}}/>
+                  <Tooltip {...TOOLTIP_STYLE}/><ReferenceLine y={0} stroke="var(--text-secondary)" strokeDasharray="3 3"/><Legend/>
+                  {genotypes.map((g,i)=><Line key={g} type="linear" dataKey={g} stroke={GEN_COLORS[i%GEN_COLORS.length]} strokeWidth={2} dot={false} connectNulls={false}/>)}
+                </LineChart>
+              </ResponsiveContainer>
+            </ChartPanel>
+          )}
+        </>
       )}
 
-      {genotypes.length >= 2 && (
+      {tab === 'compare' && hasComparison && (
         <ComparisonPanel
           statsPerGenotype={statsPerGenotype}
           timeSeriesData={timeSeriesData}

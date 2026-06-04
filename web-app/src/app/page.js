@@ -8,22 +8,52 @@ import * as XLSX from 'xlsx';
 import { Download, ChevronRight } from 'lucide-react';
 import ThemeToggle from '@/components/ThemeToggle';
 
-function Breadcrumb({ selection }) {
+function Breadcrumb({ selection, onNavigate }) {
   if (!selection) return null;
-  const parts = [];
-  if (selection.genotypeLabel) parts.push(selection.genotypeLabel);
-  if (selection.replicateLabel) parts.push(selection.replicateLabel);
-  if (selection.fieldLabel) parts.push(selection.fieldLabel);
-  if (selection.type === 'track' && selection.label) parts.push(selection.label);
-  if (parts.length === 0) return null;
+
+  // Build crumbs: root "Experiment" + hierarchy based on selection depth
+  const crumbs = [
+    { label: 'Experiment', nav: null },
+  ];
+  if (selection.genotypeLabel) {
+    crumbs.push({
+      label: selection.genotypeLabel,
+      nav: { type: 'genotype', genotypeId: selection.genotypeId, label: selection.genotypeLabel, genotypeLabel: selection.genotypeLabel },
+    });
+  }
+  if (selection.replicateLabel) {
+    crumbs.push({
+      label: selection.replicateLabel,
+      nav: { type: 'replicate', genotypeId: selection.genotypeId, replicateId: selection.replicateId, label: selection.replicateLabel, genotypeLabel: selection.genotypeLabel, replicateLabel: selection.replicateLabel },
+    });
+  }
+  if (selection.fieldLabel) {
+    crumbs.push({
+      label: selection.fieldLabel,
+      nav: { type: 'field', genotypeId: selection.genotypeId, replicateId: selection.replicateId, fieldId: selection.fieldId, label: selection.fieldLabel, genotypeLabel: selection.genotypeLabel, replicateLabel: selection.replicateLabel, fieldLabel: selection.fieldLabel },
+    });
+  }
+  if (selection.type === 'track' && selection.label) {
+    crumbs.push({ label: selection.label, nav: null });
+  }
+
   return (
     <div className="breadcrumb">
-      {parts.map((p, i) => (
-        <React.Fragment key={i}>
-          {i > 0 && <ChevronRight size={13} className="breadcrumb-sep" />}
-          <span className={i === parts.length - 1 ? 'breadcrumb-active' : 'breadcrumb-item'}>{p}</span>
-        </React.Fragment>
-      ))}
+      {crumbs.map((crumb, i) => {
+        const isLast = i === crumbs.length - 1;
+        return (
+          <React.Fragment key={i}>
+            {i > 0 && <ChevronRight size={13} className="breadcrumb-sep" />}
+            {!isLast ? (
+              <button className="breadcrumb-item breadcrumb-link" onClick={() => onNavigate(crumb.nav)}>
+                {crumb.label}
+              </button>
+            ) : (
+              <span className="breadcrumb-active">{crumb.label}</span>
+            )}
+          </React.Fragment>
+        );
+      })}
     </div>
   );
 }
@@ -117,7 +147,7 @@ export default function Home() {
         </div>
 
         {selection && (
-          <Breadcrumb selection={selection} />
+          <Breadcrumb selection={selection} onNavigate={setSelection} />
         )}
 
         {error && (
