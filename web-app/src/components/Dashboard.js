@@ -1,5 +1,5 @@
 ﻿"use client";
-import React, { useRef, useMemo } from 'react';
+import React, { useRef, useMemo, useState } from 'react';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell,
   LineChart, Line, Legend, ReferenceLine, ComposedChart, ErrorBar,
@@ -154,6 +154,178 @@ function NoData({ msg }) {
   return <div style={{textAlign:'center',padding:'48px',color:'var(--text-secondary)'}}>{msg||'No data available.'}</div>;
 }
 
+// === Comparison Panel ===
+
+function computeTimeSeriesWithBand(results) {
+  // Per-timepoint: mean, mean+SD, mean-SD, mean+SEM, mean-SEM
+  const byTime = {};
+  results.forEach(r => {
+    (r.selectedIntervalDf || []).forEach(iv => {
+      if (iv.time_mid_hr == null || iv.dI_dt == null) return;
+      const k = iv.time_mid_hr.toFixed(6);
+      if (!byTime[k]) byTime[k] = { time_hr: iv.time_mid_hr, vals: [] };
+      byTime[k].vals.push(iv.dI_dt);
+    });
+  });
+  return Object.values(byTime).map(g => {
+    const m = avg(g.vals);
+    const sd = stddev(g.vals);
+    const sem = semVal(g.vals);
+    return { time_hr: g.time_hr, mean: m, sd_hi: m + sd, sd_lo: m - sd, sem_hi: m + sem, sem_lo: m - sem, n: g.vals.length };
+  }).sort((a, b) => a.time_hr - b.time_hr);
+}
+
+const TOGGLE_BTN_STYLE = (active, color) => ({
+  padding: '4px 14px',
+  borderRadius: 20,
+  border: `1.5px solid ${color}`,
+  background: active ? color : 'transparent',
+  color: active ? '#fff' : color,
+  fontSize: '0.78rem',
+  fontWeight: 600,
+  cursor: 'pointer',
+  transition: 'all 0.15s',
+});
+
+function ComparisonPanel({ statsPerGenotype, timeSeriesData, genotypes }) {
+  const [open, setOpen] = useState(true);
+  const [showWT, setShowWT] = useState(true);
+  const [showKO, setShowKO] = useState(true);
+  const ref1 = useRef(null), ref2 = useRef(null);
+
+  // Identify WT / KO by name heuristic (case-insensitive)
+  const wtKey = genotypes.find(g => /wt|wild/i.test(g)) || genotypes[0];
+  const koKey = genotypes.find(g => /ko|knock|cd147/i.test(g)) || genotypes[1];
+
+  // Per-genotype time-series with SD bands
+  const wtSeries = useMemo(() => {
+    const idx = genotypes.indexOf(wtKey);
+    return idx >= 0 ? timeSeriesData.map(d => ({ time_hr: d.time_hr, mean: d[wtKey] ?? null })) : [];
+  }, [timeSeriesData, wtKey, genotypes]);
+
+  const koSeries = useMemo(() => {
+    const idx = genotypes.indexOf(koKey);
+    return idx >= 0 ? timeSeriesData.map(d => ({ time_hr: d.time_hr, mean: d[koKey] ?? null })) : [];
+  }, [timeSeriesData, koKey, genotypes]);
+
+  // Merged time series for overlay
+  const overlaySeries = useMemo(() => {
+    const times = [...new Set([...wtSeries.map(d => d.time_hr), ...koSeries.map(d => d.time_hr)])].sort((a, b) => a - b);
+    const wtMap = Object.fromEntries(wtSeries.map(d => [d.time_hr, d.mean]));
+    const koMap = Object.fromEntries(koSeries.map(d => [d.time_hr, d.mean]));
+    return times.map(t => ({ time_hr: +t.toFixed(4), [wtKey]: wtMap[t] ?? null, [koKey]: koMap[t] ?? null }));
+  }, [wtSeries, koSeries, wtKey, koKey]);
+
+  const wtStats = statsPerGenotype.find(s => s.genotype === wtKey);
+  const koStats = statsPerGenotype.find(s => s.genotype === koKey);
+
+  const barData = [
+    wtStats && showWT ? { genotype: wtKey, mean: wtStats.meanDIdt != null ? +wtStats.meanDIdt.toFixed(5) : 0, sd: +wtStats.sdDIdt.toFixed(5), tracks: wtStats.trackCount, color: GEN_COLORS[0] } : null,
+    koStats && showKO ? { genotype: koKey, mean: koStats.meanDIdt != null ? +koStats.meanDIdt.toFixed(5) : 0, sd: +koStats.sdDIdt.toFixed(5), tracks: koStats.trackCount, color: GEN_COLORS[1] } : null,
+  ].filter(Boolean);
+
+  const visibleKeys = [showWT && wtKey, showKO && koKey].filter(Boolean);
+
+  return (
+    <div className="glass-panel" style={{ padding: 0, overflow: 'hidden' }}>
+      {/* Header */}
+      <button
+        onClick={() => setOpen(v => !v)}
+        style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 10, padding: '14px 20px', background: 'none', border: 'none', cursor: 'pointer', borderBottom: open ? '1px solid var(--border-glass)' : 'none' }}
+      >
+        <span style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text-primary)', flex: 1, textAlign: 'left' }}>
+          WT vs CD147KO Comparison
+        </span>
+        <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>{open ? '▲ Collapse' : '▼ Expand'}</span>
+      </button>
+
+      {open && (
+        <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: 20 }}>
+
+          {/* Toggles */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginRight: 4 }}>Show:</span>
+            <button style={TOGGLE_BTN_STYLE(showWT, GEN_COLORS[0])} onClick={() => setShowWT(v => !v)}>{wtKey}</button>
+            <button style={TOGGLE_BTN_STYLE(showKO, GEN_COLORS[1])} onClick={() => setShowKO(v => !v)}>{koKey}</button>
+            <button
+              style={TOGGLE_BTN_STYLE(showWT && showKO, '#a78bfa')}
+              onClick={() => { setShowWT(true); setShowKO(true); }}
+            >Both</button>
+          </div>
+
+          {/* Plot 1 — Overlay time-series */}
+          {visibleKeys.length > 0 && overlaySeries.length > 0 && (
+            <div className="glass-panel chart-container" ref={ref1} style={{ margin: 0 }}>
+              <div className="chart-header">
+                <h3 className="chart-title">Mean Kinetic Curves Overlay</h3>
+                <button className="btn-export" onClick={() => exportChart(ref1.current, 'comparison_overlay.png')}><Download size={14} /> PNG</button>
+              </div>
+              <ResponsiveContainer width="100%" height={280}>
+                <LineChart data={overlaySeries} margin={MARGIN}>
+                  <CartesianGrid {...GRID_PROPS} />
+                  <XAxis dataKey="time_hr" tick={TICK} label={{ value: 'Time (hr)', position: 'insideBottom', offset: -8, fill: 'var(--text-secondary)', fontSize: 11 }} />
+                  <YAxis tick={TICK} label={{ value: 'Mean dI/dt', angle: -90, position: 'insideLeft', fill: 'var(--text-secondary)', fontSize: 11 }} />
+                  <Tooltip {...TOOLTIP_STYLE} formatter={(v, name) => [v != null ? v.toFixed(5) : '—', name]} />
+                  <ReferenceLine y={0} stroke="var(--text-secondary)" strokeDasharray="3 3" />
+                  <Legend />
+                  {showWT && <Line type="linear" dataKey={wtKey} stroke={GEN_COLORS[0]} strokeWidth={2.5} dot={false} connectNulls={false} />}
+                  {showKO && koKey && <Line type="linear" dataKey={koKey} stroke={GEN_COLORS[1]} strokeWidth={2.5} dot={false} connectNulls={false} />}
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+
+          {/* Plot 2 — Bar comparison with SD */}
+          {barData.length > 0 && (
+            <div className="glass-panel chart-container" ref={ref2} style={{ margin: 0 }}>
+              <div className="chart-header">
+                <h3 className="chart-title">Genotype Average Comparison (mean ± SD)</h3>
+                <button className="btn-export" onClick={() => exportChart(ref2.current, 'comparison_bar.png')}><Download size={14} /> PNG</button>
+              </div>
+              <ResponsiveContainer width="100%" height={260}>
+                <BarChart data={barData} margin={MARGIN}>
+                  <CartesianGrid {...GRID_PROPS} />
+                  <XAxis dataKey="genotype" tick={TICK} />
+                  <YAxis tick={TICK} label={{ value: 'Mean dI/dt', angle: -90, position: 'insideLeft', fill: 'var(--text-secondary)', fontSize: 11 }} />
+                  <Tooltip
+                    {...TOOLTIP_STYLE}
+                    content={({ active, payload }) => {
+                      if (!active || !payload?.length) return null;
+                      const d = payload[0].payload;
+                      return (
+                        <div style={{ ...TOOLTIP_STYLE.contentStyle, padding: '10px 14px', lineHeight: 1.8 }}>
+                          <div style={{ fontWeight: 700, marginBottom: 4 }}>{d.genotype}</div>
+                          <div>Mean dI/dt: <strong>{d.mean.toFixed(5)}</strong></div>
+                          <div>SD: <strong>{d.sd.toFixed(5)}</strong></div>
+                          <div>Tracks: <strong>{d.tracks}</strong></div>
+                        </div>
+                      );
+                    }}
+                  />
+                  <ReferenceLine y={0} stroke="var(--text-secondary)" strokeDasharray="3 3" />
+                  <Bar dataKey="mean" name="Mean dI/dt" radius={[4, 4, 0, 0]}>
+                    <ErrorBar dataKey="sd" width={8} strokeWidth={2} stroke="rgba(255,255,255,0.5)" />
+                    {barData.map((e, i) => <Cell key={i} fill={e.color} fillOpacity={0.85} />)}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+              {/* n summary */}
+              <div style={{ display: 'flex', gap: 24, padding: '8px 20px 16px', flexWrap: 'wrap' }}>
+                {barData.map(d => (
+                  <div key={d.genotype} style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+                    <span style={{ color: d.color, fontWeight: 700 }}>{d.genotype}</span>: n={d.tracks} tracks, mean={d.mean.toFixed(5)}, SD={d.sd.toFixed(5)}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+        </div>
+      )}
+    </div>
+  );
+}
+
 // === Level 1 — Experiment Summary ===
 
 function ExperimentView({ results }) {
@@ -226,6 +398,14 @@ function ExperimentView({ results }) {
             </LineChart>
           </ResponsiveContainer>
         </ChartPanel>
+      )}
+
+      {genotypes.length >= 2 && (
+        <ComparisonPanel
+          statsPerGenotype={statsPerGenotype}
+          timeSeriesData={timeSeriesData}
+          genotypes={genotypes}
+        />
       )}
     </div>
   );

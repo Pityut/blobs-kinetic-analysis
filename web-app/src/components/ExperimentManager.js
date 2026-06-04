@@ -305,7 +305,7 @@ function ProgressSection({ experiment }) {
 // ─── AnalysisSettings (collapsible) ──────────────────────────────────────────
 
 function AnalysisSettings({ config, setConfig, onRun, processing, canRun }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(true);
 
   const FIELDS = [
     { name: 'min_nn_distance', label: 'Min NN Distance', min: 0, max: 50, step: 0.5 },
