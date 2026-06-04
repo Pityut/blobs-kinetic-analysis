@@ -49,7 +49,7 @@ export default function Home() {
     const wb = XLSX.utils.book_new();
 
     results.forEach(res => {
-      const baseName = res.name.replace('.xlsx', '').substring(0, 25);
+      const baseName = res.name.replace('.xlsx', '').substring(0, 24);
 
       if (res.trackSummary.length > 0) {
         const ws = XLSX.utils.json_to_sheet(res.trackSummary);
